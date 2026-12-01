@@ -96,7 +96,7 @@ async def handle_acesso_callback(query, context):
         await notificar_liberado(context.bot, uid)
     else:
         acesso.definir(uid, "negado")
-        await query.edit_message_text(f"🚫 Pedido de acesso do ID {uid} recusado.")
+        await query.edit_message_text(f"🚫 Acesso do ID {uid} bloqueado.")
 
 
 async def show_menu(query):

@@ -252,6 +252,7 @@ class ErroValidacao(ValueError):
 
 VALOR_MAX = 10_000_000
 LISTA_MAX_ITENS = 200
+GASTOS_MAX = 100_000  # teto de lançamentos por usuário (protege o disco com cadastro livre)
 
 
 def _valor(v, campo: str = "Valor") -> float:
@@ -309,10 +310,16 @@ def _saldo_atual(conn) -> float:
     return round(conn.execute("SELECT valor FROM saldo WHERE id = 1").fetchone()[0], 2)
 
 
+def _checar_limite_gastos(conn) -> None:
+    if conn.execute("SELECT COUNT(*) FROM gastos").fetchone()[0] >= GASTOS_MAX:
+        raise ErroValidacao(f"Limite de {GASTOS_MAX} lançamentos atingido. Exclua gastos antigos.")
+
+
 def lancar_gasto(user_id: int, categoria, valor, descricao="", data=None) -> dict:
     cat, val = _categoria(categoria), _valor(valor)
     desc, dia = _texto(descricao, "", 200), _data(data)
     with closing(_get_conn(user_id)) as conn, conn:
+        _checar_limite_gastos(conn)
         cur = conn.execute(
             "INSERT INTO gastos (categoria, valor, descricao, data) VALUES (?, ?, ?, ?)",
             (cat, val, desc, dia),
@@ -401,6 +408,8 @@ def lista_finalizar(user_id: int, categoria, abater, salvar) -> dict:
         if not itens:
             raise ErroValidacao("A lista está vazia.")
         total = round(sum(s for _, s in itens), 2)
+        if salvar:
+            _checar_limite_gastos(conn)
         if abater:
             conn.execute("UPDATE saldo SET valor = valor - ? WHERE id = 1", (total,))
         if salvar:

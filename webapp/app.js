@@ -152,15 +152,21 @@
     var msg = $('login-msg'), botao = $('pedir-acesso');
     botao.hidden = false;
     botao.disabled = false;
-    if (me.status === 'pendente') {
+    if (me.status === 'negado') {
+      msg.textContent = 'O seu acesso a esta carteira foi bloqueado.';
+      botao.hidden = true;
+    } else if (me.cadastro_aberto) {
+      // Cadastro livre: a conta do Telegram já identifica a pessoa, sem e-mail nem senha
+      msg.textContent = 'Crie a sua carteira de gastos, com saldo, lançamentos e lista de compras. '
+        + 'O acesso é feito pela sua conta do Telegram, sem senha.';
+      botao.textContent = 'Criar minha carteira';
+      botao.dataset.acao = 'pedir';
+    } else if (me.status === 'pendente') {
       msg.textContent = 'Pedido enviado. Aguarde o administrador liberar o seu acesso.';
       botao.textContent = 'Verificar novamente';
       botao.dataset.acao = 'verificar';
-    } else if (me.status === 'negado') {
-      msg.textContent = 'Seu pedido de acesso não foi aprovado.';
-      botao.hidden = true;
     } else {
-      msg.textContent = 'Esta carteira tem acesso restrito. Peça acesso ao administrador.';
+      msg.textContent = 'Os cadastros estão fechados. Você pode pedir acesso ao administrador.';
       botao.textContent = 'Pedir acesso';
       botao.dataset.acao = 'pedir';
     }
@@ -169,8 +175,14 @@
   $('pedir-acesso').addEventListener('click', function () {
     var botao = this;
     if (botao.dataset.acao === 'verificar') { iniciar(); return; }
+    var AVISOS = {
+      limite: 'Os cadastros estão indisponíveis no momento (limite de usuários).',
+      muitos: 'Muitos cadastros agora. Tente novamente em alguns minutos.',
+      fechado: 'Os cadastros acabaram de ser fechados. Peça acesso ao administrador.'
+    };
     enviar(botao, api('POST', '/api/acesso/pedir', {})).then(function (r) {
-      if (r.resultado === 'limite') toast('Há pedidos demais no momento. Tente mais tarde.', true);
+      if (AVISOS[r.resultado]) toast(AVISOS[r.resultado], true);
+      else if (r.status === 'ativo') toast('Carteira criada! Dica: crie um PIN na aba Conta.', false);
       else toast('Pedido enviado ao administrador.', false);
       iniciar();
     }).catch(falha);
@@ -698,6 +710,11 @@
   }
 
   function desenharUsuarios(r) {
+    estado.cadastroAberto = !!r.cadastro_aberto;
+    $('cadastro-estado').textContent = r.cadastro_aberto
+      ? 'Cadastro livre ligado: qualquer pessoa cria a própria carteira (limite de ' + r.limite_usuarios + ' usuários).'
+      : 'Cadastro livre desligado: novos usuários precisam pedir acesso e você aprova.';
+    $('btn-cadastro').textContent = r.cadastro_aberto ? 'Fechar cadastro' : 'Abrir cadastro';
     var ul = $('usuarios');
     limpar(ul);
     if (!r.usuarios.length) ul.appendChild(h('li', 'vazio', 'Nenhum usuário além de você.'));
@@ -732,6 +749,14 @@
     });
     return b;
   }
+
+  $('btn-cadastro').addEventListener('click', function () {
+    var abrir = !estado.cadastroAberto;
+    enviar($('btn-cadastro'), api('POST', '/api/admin/cadastro', { aberto: abrir })).then(function (r) {
+      desenharUsuarios(r);
+      toast(abrir ? 'Cadastro livre ligado.' : 'Cadastro livre desligado.', false);
+    }).catch(falha);
+  });
 
   $('form-usuario').addEventListener('submit', function (ev) {
     ev.preventDefault();

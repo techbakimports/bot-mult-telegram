@@ -251,6 +251,19 @@ async def notificar_pedido(bot, user_id: int, nome: str) -> None:
         logger.exception("Não foi possível avisar o administrador sobre o pedido de acesso")
 
 
+async def notificar_cadastro(bot, user_id: int, nome: str) -> None:
+    """Avisa o administrador de uma nova carteira (cadastro livre), com botão para bloquear."""
+    if bot is None:
+        return
+    try:
+        teclado = InlineKeyboardMarkup([[InlineKeyboardButton("🚫 Bloquear", callback_data=f"acesso_no_{user_id}")]])
+        await bot.send_message(
+            acesso.ADMIN_ID, f"🆕 {nome or 'Alguém'} (ID {user_id}) criou uma carteira.", reply_markup=teclado
+        )
+    except Exception:
+        logger.exception("Não foi possível avisar o administrador sobre o novo cadastro")
+
+
 async def notificar_liberado(bot, user_id: int) -> None:
     """Avisa o usuário que foi liberado (só funciona se ele já conversou com o bot)."""
     if bot is None or not WEBAPP_URL:
@@ -290,6 +303,8 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
                 resposta["bloqueado"] = True   # precisa digitar o PIN
             else:
                 resposta["criar_pin"] = True   # administrador ainda sem PIN: precisa criar
+        else:
+            resposta["cadastro_aberto"] = await _bg(acesso.cadastro_aberto)
         return _json(resposta)
 
     # ── PIN ─────────────────────────────────────────────────────────────────
@@ -361,9 +376,15 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
     @_rota("validado")
     async def pedir_acesso(request, user, st, pin):
         nome = _nome_exibicao(user)
-        resultado = await _bg(acesso.pedir_acesso, user["id"], nome)
-        if resultado == "criado":
-            _disparar(notificar_pedido(request.app["bot"], user["id"], nome))
+        if await _bg(acesso.cadastro_aberto):
+            # Cadastro livre: a carteira é criada na hora (com tetos de usuários e de cadastros/hora)
+            resultado = await _bg(acesso.cadastrar, user["id"], nome)
+            if resultado == "criado":
+                _disparar(notificar_cadastro(request.app["bot"], user["id"], nome))
+        else:
+            resultado = await _bg(acesso.pedir_acesso, user["id"], nome)
+            if resultado == "criado":
+                _disparar(notificar_pedido(request.app["bot"], user["id"], nome))
         return _json({"resultado": resultado, "status": await _bg(acesso.status, user["id"])})
 
     # ── Carteira ────────────────────────────────────────────────────────────
@@ -434,9 +455,24 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
 
     # ── Administração de usuários ───────────────────────────────────────────
 
+    async def _painel() -> dict:
+        return {
+            "usuarios": await _bg(acesso.listar),
+            "cadastro_aberto": await _bg(acesso.cadastro_aberto),
+            "limite_usuarios": acesso.MAX_USUARIOS,
+        }
+
     @_rota("admin")
     async def usuarios_listar(request, user, st, pin):
-        return _json({"usuarios": await _bg(acesso.listar)})
+        return _json(await _painel())
+
+    @_rota("admin")
+    async def cadastro_alternar(request, user, st, pin):
+        d = await _corpo(request)
+        if not isinstance(d.get("aberto"), bool):
+            raise _Requisicao("Valor inválido.")
+        await _bg(acesso.definir_cadastro, d["aberto"])
+        return _json(await _painel())
 
     @_rota("admin")
     async def usuarios_adicionar(request, user, st, pin):
@@ -446,7 +482,7 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
             raise _Requisicao("ID de usuário inválido.")
         await _bg(acesso.definir, uid, "ativo", d.get("nome"))
         _disparar(notificar_liberado(request.app["bot"], uid))
-        return _json({"usuarios": await _bg(acesso.listar)}, 201)
+        return _json(await _painel(), 201)
 
     @_rota("admin")
     async def usuarios_acao(request, user, st, pin):
@@ -464,7 +500,7 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
             await _bg(acesso.remover_pin, uid)
         else:
             raise _Requisicao("Ação inválida.")
-        return _json({"usuarios": await _bg(acesso.listar)})
+        return _json(await _painel())
 
     app = web.Application(client_max_size=CORPO_MAX_BYTES)
     app["authenticate"] = authenticate
@@ -490,6 +526,7 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
     r.add_post("/api/lista/limpar", lista_limpar)
     r.add_post("/api/lista/finalizar", lista_finalizar)
     r.add_get("/api/admin/usuarios", usuarios_listar)
+    r.add_post("/api/admin/cadastro", cadastro_alternar)
     r.add_post("/api/admin/usuarios", usuarios_adicionar)
     r.add_post("/api/admin/usuarios/{id}/{acao}", usuarios_acao)
     return app

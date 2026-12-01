@@ -24,6 +24,12 @@ from config import AUTHORIZED_ID
 ADMIN_ID = AUTHORIZED_ID
 MAX_PENDENTES = 20  # trava contra enxurrada de pedidos de desconhecidos
 
+# Cadastro livre: qualquer conta do Telegram cria a própria carteira sem aprovação.
+# O servidor é pequeno, então há teto de usuários e de cadastros por hora; o administrador
+# pode fechar o cadastro a qualquer momento (volta ao modo "pedir acesso").
+MAX_USUARIOS = 100         # usuários ativos (fora o administrador)
+CADASTROS_POR_HORA = 10    # novos usuários na última hora, no total
+
 _CONTROLE = re.compile(r"[\x00-\x1f\x7f]")
 
 # PIN de segurança: 4 a 8 dígitos, guardado só como hash (PBKDF2 com sal individual).
@@ -44,6 +50,12 @@ def _conn() -> sqlite3.Connection:
             status        TEXT    NOT NULL CHECK (status IN ('pendente', 'ativo', 'negado')),
             criado_em     TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
             atualizado_em TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS config (
+            chave TEXT PRIMARY KEY,
+            valor TEXT NOT NULL
         )
     """)
     conn.execute("""
@@ -103,6 +115,68 @@ def pedir_acesso(user_id: int, nome: str) -> str:
             "INSERT INTO usuarios (user_id, nome, status) VALUES (?, ?, 'pendente')", (user_id, nome)
         )
     return "criado"
+
+
+def cadastro_aberto() -> bool:
+    """Cadastro livre ligado? (padrão: ligado)"""
+    with closing(_conn()) as conn:
+        row = conn.execute("SELECT valor FROM config WHERE chave = 'cadastro_aberto'").fetchone()
+    return row is None or row[0] == "1"
+
+
+def definir_cadastro(aberto: bool) -> None:
+    with closing(_conn()) as conn, conn:
+        conn.execute(
+            "INSERT INTO config (chave, valor) VALUES ('cadastro_aberto', ?) "
+            "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
+            ("1" if aberto else "0",),
+        )
+
+
+def cadastrar(user_id: int, nome: str) -> str:
+    """Cadastro livre. Devolve: 'criado' | 'ja_ativo' | 'negado' | 'fechado' | 'limite' | 'muitos'.
+
+    Quem foi recusado/bloqueado pelo administrador não consegue se cadastrar de novo.
+    Um pedido que estava pendente vira ativo se o cadastro estiver aberto.
+    """
+    if user_id == ADMIN_ID:
+        return "ja_ativo"
+    if not id_valido(user_id):
+        return "negado"
+    nome = limpar_nome(nome)
+    with closing(_conn()) as conn:
+        conn.isolation_level = None
+        conn.execute("BEGIN IMMEDIATE")  # contagem e inserção juntas: cadastros simultâneos não furam o teto
+        try:
+            row = conn.execute("SELECT status FROM usuarios WHERE user_id = ?", (user_id,)).fetchone()
+            if row and row[0] == "ativo":
+                resultado = "ja_ativo"
+            elif row and row[0] == "negado":
+                resultado = "negado"
+            else:
+                aberto = conn.execute("SELECT valor FROM config WHERE chave = 'cadastro_aberto'").fetchone()
+                if aberto is not None and aberto[0] != "1":
+                    resultado = "fechado"
+                elif conn.execute("SELECT COUNT(*) FROM usuarios WHERE status = 'ativo'").fetchone()[0] >= MAX_USUARIOS:
+                    resultado = "limite"
+                elif conn.execute(
+                    "SELECT COUNT(*) FROM usuarios WHERE criado_em >= datetime('now', 'localtime', '-1 hour')"
+                ).fetchone()[0] >= CADASTROS_POR_HORA:
+                    resultado = "muitos"
+                else:
+                    if row:
+                        conn.execute(
+                            "UPDATE usuarios SET status = 'ativo', nome = COALESCE(NULLIF(?, ''), nome), "
+                            "atualizado_em = datetime('now', 'localtime') WHERE user_id = ?", (nome, user_id))
+                    else:
+                        conn.execute(
+                            "INSERT INTO usuarios (user_id, nome, status) VALUES (?, ?, 'ativo')", (user_id, nome))
+                    resultado = "criado"
+            conn.execute("COMMIT")
+            return resultado
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
 
 def definir(user_id: int, novo_status: str, nome: str = None) -> bool:

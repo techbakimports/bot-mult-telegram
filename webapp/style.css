@@ -197,3 +197,5 @@ input.pin-input {
   -webkit-text-security: disc; text-security: disc;
   letter-spacing: .2em; font-size: 1.1rem;
 }
+
+.cadastro-btn { width: 100%; margin-bottom: 12px; }
