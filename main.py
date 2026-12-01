@@ -28,6 +28,7 @@ from button_handler import button_handler, show_menu
 from wallet import handle_wallet_input, handle_wallet_photo
 from sorteio import sortear, handle_sorteio_input
 from webapp import start_webapp, stop_webapp
+from agenda import iniciar_agenda, parar_agenda, handle_recebido_callback
 
 
 # ❌ /cancelar
@@ -147,14 +148,24 @@ async def handle_photo_message(update: Update, context: ContextTypes.DEFAULT_TYP
     await handle_wallet_photo(update, context)
 
 
+async def _iniciar_servicos(application):
+    await start_webapp(application)
+    await iniciar_agenda(application)
+
+
+async def _parar_servicos(application):
+    await parar_agenda(application)
+    await stop_webapp(application)
+
+
 # 🤖 Main
 def main():
     """Função principal que inicia o bot"""
     app = (
         ApplicationBuilder()
         .token(TOKEN)
-        .post_init(start_webapp)       # Mini App (só sobe se WEBAPP_URL estiver definida)
-        .post_shutdown(stop_webapp)
+        .post_init(_iniciar_servicos)     # Mini App (só com WEBAPP_URL) + agenda diária
+        .post_shutdown(_parar_servicos)
         .build()
     )
 
@@ -177,6 +188,10 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_input_message))
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo_message))
     
+    # Botão "Recebido" do aviso da agenda: vale para qualquer usuário com acesso (age só no próprio banco).
+    # Precisa vir ANTES do handler geral, que só atende o administrador.
+    app.add_handler(CallbackQueryHandler(handle_recebido_callback, pattern=r"^rec_[0-9]{1,15}$"))
+
     # Handler dos botões inline
     app.add_handler(CallbackQueryHandler(button_handler))
     

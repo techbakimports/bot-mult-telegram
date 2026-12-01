@@ -308,6 +308,7 @@
     estado.categorias = me.categorias || [];
     construirChips('chips-gasto', 'catGasto');
     construirChips('chips-final', 'catFinal');
+    construirChips('chips-fixa', 'catFixa');
     $('bloco-admin').hidden = !me.admin;
     $('conta-quem').textContent = (me.nome ? me.nome + ' · ' : '') + 'ID ' + me.id + (me.admin ? ' · administrador' : '');
     $('gasto-data').value = dataLocal(new Date());
@@ -328,7 +329,7 @@
   // ── Abas ───────────────────────────────────────────────────────────────────
   function mudarAba(nome) {
     estado.aba = nome;
-    ['resumo', 'lancar', 'lista', 'conta'].forEach(function (a) { $('aba-' + a).hidden = (a !== nome); });
+    ['resumo', 'lancar', 'lista', 'agenda', 'conta'].forEach(function (a) { $('aba-' + a).hidden = (a !== nome); });
     var botoes = document.querySelectorAll('#tabs button');
     for (var i = 0; i < botoes.length; i++) {
       botoes[i].classList.toggle('ativa', botoes[i].dataset.aba === nome);
@@ -338,6 +339,7 @@
     window.scrollTo(0, 0);
     if (nome === 'resumo' && estado.resumoDesatualizado) carregarResumo();
     if (nome === 'lista') carregarLista();
+    if (nome === 'agenda') carregarAgenda();
     if (nome === 'conta') carregarConta();
   }
 
@@ -771,6 +773,230 @@
         desenharUsuarios(r);
         toast('Acesso liberado.', false);
       }).catch(falha);
+  });
+
+  // ── Agenda: a receber e contas fixas ───────────────────────────────────────
+  var ROTULO_STATUS = { atrasada: 'Atrasada', hoje: 'Vence hoje', futura: 'Em dia', quitada: 'Quitada' };
+  estado.sub = 'receber';
+  estado.abertas = {};     // dívidas com a lista de parcelas aberta
+  estado.dividas = null;
+
+  function dataBr(iso) { return iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(0, 4); }
+
+  // Mesma regra do servidor: soma meses mantendo o dia (31/01 + 1 mês = 28/02 ou 29/02)
+  function somarMeses(iso, n) {
+    var a = +iso.slice(0, 4), m = +iso.slice(5, 7) - 1, d = +iso.slice(8, 10);
+    var idx = m + n, ano = a + Math.floor(idx / 12), mes = ((idx % 12) + 12) % 12;
+    var dia = Math.min(d, new Date(ano, mes + 1, 0).getDate());
+    return ano + '-' + (mes + 1 < 10 ? '0' : '') + (mes + 1) + '-' + (dia < 10 ? '0' : '') + dia;
+  }
+
+  function carregarAgenda() {
+    if (estado.sub === 'fixas') carregarFixas(); else carregarDividas();
+  }
+
+  document.querySelectorAll('.seg button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      estado.sub = b.dataset.sub;
+      document.querySelectorAll('.seg button').forEach(function (x) {
+        x.setAttribute('aria-selected', x === b ? 'true' : 'false');
+      });
+      $('sub-receber').hidden = estado.sub !== 'receber';
+      $('sub-fixas').hidden = estado.sub !== 'fixas';
+      carregarAgenda();
+    });
+  });
+
+  // ── A receber
+  function carregarDividas() { api('GET', '/api/receber').then(desenharDividas).catch(falha); }
+
+  function desenharDividas(d) {
+    estado.dividas = d;
+    $('rc-aberto').textContent = moeda(d.em_aberto);
+    $('rc-atrasado').textContent = moeda(d.atrasado);
+    $('rc-atrasado').className = d.atrasado > 0 ? 'neg' : '';
+    var box = $('lista-dividas');
+    limpar(box);
+    if (!d.dividas.length) {
+      box.appendChild(h('p', 'vazio', 'Ninguém te deve nada por aqui. Toque em “+ Nova dívida” para anotar.'));
+      return;
+    }
+    var ordem = d.dividas.slice().sort(function (a, b) {
+      if ((a.status === 'quitada') !== (b.status === 'quitada')) return a.status === 'quitada' ? 1 : -1;
+      return (a.proximo_vencimento || '9') < (b.proximo_vencimento || '9') ? -1 : 1;
+    });
+    ordem.forEach(function (dv) { box.appendChild(cartaoDivida(dv, d.hoje)); });
+  }
+
+  function cartaoDivida(dv, hojeIso) {
+    var sec = h('section', 'bloco divida' + (dv.status === 'quitada' ? ' quitada' : ''));
+    var topo = h('div', 'divida-topo');
+    topo.appendChild(h('strong', '', dv.pessoa));
+    topo.appendChild(h('span', 'selo ' + dv.status, ROTULO_STATUS[dv.status] || dv.status));
+    sec.appendChild(topo);
+    if (dv.descricao) sec.appendChild(h('p', 'sub-texto', dv.descricao));
+    sec.appendChild(h('p', 'divida-info',
+      'Recebido ' + dv.recebidas + '/' + dv.total_parcelas + ' · falta ' + moeda(dv.restante)));
+    if (dv.proximo_vencimento) sec.appendChild(h('p', 'sub-texto', 'Próximo vencimento: ' + dataBr(dv.proximo_vencimento)));
+
+    var aberta = !!estado.abertas[dv.id];
+    var alternar = h('button', 'secundario', aberta ? 'Ocultar parcelas' : 'Ver parcelas (' + dv.total_parcelas + ')');
+    alternar.type = 'button';
+    alternar.addEventListener('click', function () {
+      estado.abertas[dv.id] = !aberta;
+      desenharDividas(estado.dividas);
+    });
+    sec.appendChild(alternar);
+
+    if (aberta) {
+      var ul = h('ul', 'lista');
+      dv.parcelas.forEach(function (p) {
+        var atrasada = !p.recebida && p.vencimento < hojeIso;
+        var li = h('li', (p.recebida ? 'paga' : '') + (atrasada ? ' atrasada' : ''));
+        li.appendChild(h('span', 'dia', p.numero + '/' + dv.total_parcelas));
+        var info = h('span', 'info');
+        info.appendChild(h('span', 'cat', moeda(p.valor)));
+        info.appendChild(h('span', 'sub', (atrasada ? 'Venceu em ' : 'Vence em ') + dataBr(p.vencimento)));
+        li.appendChild(info);
+        var b = h('button', p.recebida ? 'desfazer' : 'rec', p.recebida ? 'Desfazer' : '✓ Recebi');
+        b.type = 'button';
+        b.setAttribute('aria-label', (p.recebida ? 'Desfazer recebimento da parcela ' : 'Marcar como recebida a parcela ') + p.numero);
+        b.addEventListener('click', function () {
+          enviar(b, api('POST', '/api/receber/parcelas/' + p.id + (p.recebida ? '/desfazer' : '/receber'), {}))
+            .then(function (r) {
+              desenharDividas(r);
+              toast(p.recebida ? 'Recebimento desfeito.' : 'Marcado como recebido.', false);
+            }).catch(falha);
+        });
+        li.appendChild(b);
+        ul.appendChild(li);
+      });
+      sec.appendChild(ul);
+    }
+
+    var excluir = h('button', 'perigo', 'Excluir dívida');
+    excluir.type = 'button';
+    excluir.addEventListener('click', function () {
+      confirmar('Excluir a dívida de ' + dv.pessoa + ' e todas as parcelas?', function () {
+        api('DELETE', '/api/receber/' + dv.id).then(function (r) {
+          delete estado.abertas[dv.id];
+          desenharDividas(r);
+          toast('Dívida excluída.', false);
+        }).catch(falha);
+      });
+    });
+    sec.appendChild(excluir);
+    return sec;
+  }
+
+  function previaDivida() {
+    var valor = parseValor($('dv-valor').value), n = parseInt($('dv-parcelas').value, 10), venc = $('dv-venc').value;
+    var p = $('dv-previa');
+    if (valor === null || !(n >= 1 && n <= 120) || !venc) { p.textContent = ''; return; }
+    p.textContent = n + (n === 1 ? ' parcela' : ' parcelas') + ' de ' + moeda(valor) + ' = ' + moeda(Math.round(valor * n * 100) / 100)
+      + ' · de ' + dataBr(venc) + (n > 1 ? ' até ' + dataBr(somarMeses(venc, n - 1)) : '');
+  }
+  ['dv-valor', 'dv-parcelas', 'dv-venc'].forEach(function (id) { $(id).addEventListener('input', previaDivida); });
+
+  $('btn-nova-divida').addEventListener('click', function () {
+    $('form-divida').hidden = false;
+    $('btn-nova-divida').hidden = true;
+    if (!$('dv-venc').value) $('dv-venc').value = dataLocal(new Date());
+    previaDivida();
+    $('dv-pessoa').focus();
+  });
+  $('dv-cancelar').addEventListener('click', function () {
+    $('form-divida').hidden = true;
+    $('btn-nova-divida').hidden = false;
+  });
+  $('form-divida').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var pessoa = $('dv-pessoa'), valorEl = $('dv-valor');
+    var valor = parseValor(valorEl.value), n = parseInt($('dv-parcelas').value, 10), venc = $('dv-venc').value;
+    marcarInvalido(pessoa, !pessoa.value.trim());
+    marcarInvalido(valorEl, valor === null);
+    if (!pessoa.value.trim()) { toast('Informe o nome da pessoa.', true); pessoa.focus(); return; }
+    if (valor === null) { toast('Informe o valor da parcela no formato 200,00.', true); valorEl.focus(); return; }
+    if (!(n >= 1 && n <= 120)) { toast('O número de parcelas deve ficar entre 1 e 120.', true); return; }
+    if (!venc) { toast('Informe o primeiro vencimento.', true); return; }
+    var corpo = { pessoa: pessoa.value, descricao: $('dv-desc').value, valor_parcela: valor, parcelas: n, primeiro_vencimento: venc };
+    enviar(ev.submitter || this.querySelector('button[type=submit]'), api('POST', '/api/receber', corpo)).then(function (r) {
+      pessoa.value = ''; $('dv-desc').value = ''; valorEl.value = ''; $('dv-parcelas').value = '1'; $('dv-previa').textContent = '';
+      $('form-divida').hidden = true;
+      $('btn-nova-divida').hidden = false;
+      desenharDividas(r);
+      toast('Dívida anotada. O bot avisa no dia de cada vencimento.', false);
+    }).catch(falha);
+  });
+
+  // ── Contas fixas
+  function carregarFixas() { api('GET', '/api/fixas').then(desenharFixas).catch(falha); }
+
+  function desenharFixas(d) {
+    var ativas = d.fixas.filter(function (f) { return f.ativa; }).length;
+    $('fx-total').textContent = moeda(d.total_mensal);
+    $('fx-qtd').textContent = String(ativas);
+    var ul = $('lista-fixas');
+    limpar(ul);
+    if (!d.fixas.length) { ul.appendChild(h('li', 'vazio', 'Nenhuma conta fixa. Toque em “+ Nova conta fixa”.')); return; }
+    d.fixas.forEach(function (f) {
+      var li = h('li', f.ativa ? '' : 'pausada');
+      li.appendChild(h('span', 'dia', 'dia ' + f.dia));
+      var info = h('span', 'info');
+      info.appendChild(h('span', 'cat', f.descricao));
+      info.appendChild(h('span', 'sub', f.rotulo + (f.ativa ? ' · próximo: ' + dataBr(f.proximo) : ' · pausada')));
+      li.appendChild(info);
+      li.appendChild(h('span', 'val', moeda(f.valor)));
+      var pausar = h('button', 'excluir', f.ativa ? '⏸' : '▶');
+      pausar.type = 'button';
+      pausar.setAttribute('aria-label', (f.ativa ? 'Pausar ' : 'Retomar ') + f.descricao);
+      pausar.addEventListener('click', function () {
+        api('POST', '/api/fixas/' + f.id + (f.ativa ? '/pausar' : '/retomar'), {}).then(desenharFixas).catch(falha);
+      });
+      var del = h('button', 'excluir', '🗑');
+      del.type = 'button';
+      del.setAttribute('aria-label', 'Excluir ' + f.descricao);
+      del.addEventListener('click', function () {
+        confirmar('Excluir a conta fixa “' + f.descricao + '”? Os gastos já lançados continuam.', function () {
+          api('DELETE', '/api/fixas/' + f.id).then(function (r) { desenharFixas(r); toast('Conta fixa excluída.', false); }).catch(falha);
+        });
+      });
+      var botoes = h('span', 'botoes');
+      botoes.appendChild(pausar);
+      botoes.appendChild(del);
+      li.appendChild(botoes);
+      ul.appendChild(li);
+    });
+  }
+
+  $('btn-nova-fixa').addEventListener('click', function () {
+    $('form-fixa').hidden = false;
+    $('btn-nova-fixa').hidden = true;
+    $('fx-desc').focus();
+  });
+  $('fx-cancelar').addEventListener('click', function () {
+    $('form-fixa').hidden = true;
+    $('btn-nova-fixa').hidden = false;
+  });
+  $('form-fixa').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var desc = $('fx-desc'), valorEl = $('fx-valor'), diaEl = $('fx-dia');
+    var valor = parseValor(valorEl.value), dia = parseInt(diaEl.value, 10);
+    marcarInvalido(desc, !desc.value.trim());
+    marcarInvalido(valorEl, valor === null);
+    if (!desc.value.trim()) { toast('Informe a descrição da conta.', true); desc.focus(); return; }
+    if (!estado.catFixa) { toast('Escolha uma categoria.', true); return; }
+    if (valor === null) { toast('Informe o valor no formato 1200,00.', true); valorEl.focus(); return; }
+    if (!(dia >= 1 && dia <= 31)) { toast('O dia do mês deve ficar entre 1 e 31.', true); diaEl.focus(); return; }
+    var corpo = { descricao: desc.value, categoria: estado.catFixa, valor: valor, dia: dia };
+    enviar(ev.submitter || this.querySelector('button[type=submit]'), api('POST', '/api/fixas', corpo)).then(function (r) {
+      desc.value = ''; valorEl.value = '';
+      $('form-fixa').hidden = true;
+      $('btn-nova-fixa').hidden = false;
+      desenharFixas(r);
+      estado.resumoDesatualizado = true;
+      toast('Conta fixa salva. Será lançada sozinha todo mês.', false);
+    }).catch(falha);
   });
 
   iniciar();

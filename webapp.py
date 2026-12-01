@@ -26,6 +26,7 @@ from aiohttp import web
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebApp, WebAppInfo
 
 import acesso
+import agenda
 import wallet
 from config import TOKEN, WEBAPP_HOST, WEBAPP_PORT, WEBAPP_URL
 
@@ -453,6 +454,58 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
             wallet.lista_finalizar, user["id"], d.get("categoria"), d.get("abater"), d.get("salvar")
         ))
 
+    # ── Agenda: a receber ───────────────────────────────────────────────────
+
+    @_rota("acesso")
+    async def receber_listar(request, user, st, pin):
+        return _json(await _bg(agenda.listar_dividas, user["id"]))
+
+    @_rota("acesso")
+    async def receber_criar(request, user, st, pin):
+        d = await _corpo(request)
+        return _json(await _bg(
+            agenda.criar_divida, user["id"], d.get("pessoa"), d.get("descricao", ""), d.get("valor_parcela"),
+            d.get("parcelas", 1), d.get("primeiro_vencimento"),
+        ), 201)
+
+    @_rota("acesso")
+    async def parcela_receber(request, user, st, pin):
+        await _bg(agenda.receber_parcela, user["id"], _id_da_url(request))
+        return _json(await _bg(agenda.listar_dividas, user["id"]))
+
+    @_rota("acesso")
+    async def parcela_desfazer(request, user, st, pin):
+        return _json(await _bg(agenda.desfazer_parcela, user["id"], _id_da_url(request)))
+
+    @_rota("acesso")
+    async def divida_excluir(request, user, st, pin):
+        return _json(await _bg(agenda.excluir_divida, user["id"], _id_da_url(request)))
+
+    # ── Agenda: contas fixas ────────────────────────────────────────────────
+
+    @_rota("acesso")
+    async def fixas_listar(request, user, st, pin):
+        return _json(await _bg(agenda.listar_fixas, user["id"]))
+
+    @_rota("acesso")
+    async def fixas_criar(request, user, st, pin):
+        d = await _corpo(request)
+        return _json(await _bg(
+            agenda.criar_fixa, user["id"], d.get("descricao"), d.get("categoria"), d.get("valor"), d.get("dia")
+        ), 201)
+
+    @_rota("acesso")
+    async def fixa_pausar(request, user, st, pin):
+        return _json(await _bg(agenda.alternar_fixa, user["id"], _id_da_url(request), False))
+
+    @_rota("acesso")
+    async def fixa_retomar(request, user, st, pin):
+        return _json(await _bg(agenda.alternar_fixa, user["id"], _id_da_url(request), True))
+
+    @_rota("acesso")
+    async def fixa_excluir(request, user, st, pin):
+        return _json(await _bg(agenda.excluir_fixa, user["id"], _id_da_url(request)))
+
     # ── Administração de usuários ───────────────────────────────────────────
 
     async def _painel() -> dict:
@@ -525,6 +578,16 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
     r.add_delete("/api/lista/{id}", lista_remover)
     r.add_post("/api/lista/limpar", lista_limpar)
     r.add_post("/api/lista/finalizar", lista_finalizar)
+    r.add_get("/api/receber", receber_listar)
+    r.add_post("/api/receber", receber_criar)
+    r.add_post("/api/receber/parcelas/{id}/receber", parcela_receber)
+    r.add_post("/api/receber/parcelas/{id}/desfazer", parcela_desfazer)
+    r.add_delete("/api/receber/{id}", divida_excluir)
+    r.add_get("/api/fixas", fixas_listar)
+    r.add_post("/api/fixas", fixas_criar)
+    r.add_post("/api/fixas/{id}/pausar", fixa_pausar)
+    r.add_post("/api/fixas/{id}/retomar", fixa_retomar)
+    r.add_delete("/api/fixas/{id}", fixa_excluir)
     r.add_get("/api/admin/usuarios", usuarios_listar)
     r.add_post("/api/admin/cadastro", cadastro_alternar)
     r.add_post("/api/admin/usuarios", usuarios_adicionar)

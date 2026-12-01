@@ -13,12 +13,13 @@ Uso:  python dev_webapp.py [perfil]   →  abra http://127.0.0.1:8765 no navegad
 import random
 import sys
 import tempfile
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from aiohttp import web
 
 import acesso
+import agenda
 import wallet
 import webapp
 
@@ -60,6 +61,12 @@ def semear() -> None:
     wallet.GASTOS_DIR = Path(tempfile.mkdtemp(prefix="gastos_dev_"))
     acesso.ADMIN_ID = PERFIS["admin"]
     semear_gastos(PERFIS["admin"], 2380.55, 7)
+    # Agenda de exemplo: uma dívida com parcelas atrasadas, uma que vence hoje e duas contas fixas
+    hoje = date.today()
+    agenda.criar_divida(PERFIS["admin"], "Carlos Silva", "empréstimo", 250, 6, (hoje - timedelta(days=40)).isoformat(), hoje)
+    agenda.criar_divida(PERFIS["admin"], "Maria", "curso de inglês", 90, 3, hoje.isoformat(), hoje)
+    agenda.criar_fixa(PERFIS["admin"], "Aluguel", "moradia", 1200, 5, hoje)
+    agenda.criar_fixa(PERFIS["admin"], "Netflix", "lazer", 39.90, 18, hoje)
     semear_gastos(PERFIS["ativo"], 640.00, 11)
     acesso.definir(PERFIS["ativo"], "ativo", NOMES[2])
     acesso.definir(PERFIS["pendente"], "pendente", NOMES[4])

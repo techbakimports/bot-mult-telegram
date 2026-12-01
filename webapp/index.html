@@ -132,6 +132,82 @@
       </form>
     </section>
 
+    <!-- Agenda: a receber e contas fixas -->
+    <section id="aba-agenda" class="aba" hidden>
+      <h1 class="titulo">Agenda</h1>
+      <div class="seg" role="tablist" aria-label="Agenda">
+        <button type="button" role="tab" data-sub="receber" aria-selected="true">A receber</button>
+        <button type="button" role="tab" data-sub="fixas" aria-selected="false">Contas fixas</button>
+      </div>
+
+      <div id="sub-receber">
+        <div class="cards">
+          <div class="card"><span class="rotulo">Em aberto</span><strong id="rc-aberto">—</strong></div>
+          <div class="card"><span class="rotulo">Atrasado</span><strong id="rc-atrasado">—</strong></div>
+        </div>
+        <button id="btn-nova-divida" type="button" class="primario cheio">+ Nova dívida</button>
+        <form id="form-divida" class="bloco form" hidden autocomplete="off" novalidate>
+          <h2>Quem me deve</h2>
+          <label>Pessoa
+            <input id="dv-pessoa" type="text" maxlength="60" placeholder="Nome">
+          </label>
+          <label><span>Descrição <span class="opcional">(opcional)</span></span>
+            <input id="dv-desc" type="text" maxlength="100" placeholder="Ex.: empréstimo">
+          </label>
+          <div class="campos-linha">
+            <label>Valor da parcela
+              <input id="dv-valor" type="text" inputmode="decimal" placeholder="0,00" maxlength="14">
+            </label>
+            <label class="pequeno">Parcelas
+              <input id="dv-parcelas" type="number" inputmode="numeric" min="1" max="120" value="1">
+            </label>
+          </div>
+          <label>1º vencimento
+            <input id="dv-venc" type="date" min="2000-01-01">
+          </label>
+          <p id="dv-previa" class="previa"></p>
+          <div class="acoes">
+            <button type="submit" class="primario">Salvar</button>
+            <button id="dv-cancelar" type="button" class="secundario">Cancelar</button>
+          </div>
+        </form>
+        <div id="lista-dividas"></div>
+      </div>
+
+      <div id="sub-fixas" hidden>
+        <div class="cards">
+          <div class="card"><span class="rotulo">Total por mês</span><strong id="fx-total">—</strong></div>
+          <div class="card"><span class="rotulo">Contas ativas</span><strong id="fx-qtd">—</strong></div>
+        </div>
+        <button id="btn-nova-fixa" type="button" class="primario cheio">+ Nova conta fixa</button>
+        <form id="form-fixa" class="bloco form" hidden autocomplete="off" novalidate>
+          <h2>Conta fixa</h2>
+          <label>Descrição
+            <input id="fx-desc" type="text" maxlength="80" placeholder="Ex.: aluguel">
+          </label>
+          <fieldset>
+            <legend>Categoria</legend>
+            <div id="chips-fixa" class="chips" role="radiogroup" aria-label="Categoria"></div>
+          </fieldset>
+          <div class="campos-linha">
+            <label>Valor
+              <input id="fx-valor" type="text" inputmode="decimal" placeholder="0,00" maxlength="14">
+            </label>
+            <label class="pequeno">Dia do mês
+              <input id="fx-dia" type="number" inputmode="numeric" min="1" max="31" value="5">
+            </label>
+          </div>
+          <p class="previa">Lançada sozinha todo mês no dia escolhido (em meses curtos, no último dia). Se o dia deste mês já passou, a primeira vez é no mês que vem.</p>
+          <div class="acoes">
+            <button type="submit" class="primario">Salvar</button>
+            <button id="fx-cancelar" type="button" class="secundario">Cancelar</button>
+          </div>
+        </form>
+        <section class="bloco"><ul id="lista-fixas" class="lista"></ul></section>
+        <p class="sub-texto">As contas fixas entram nos seus gastos e abatem do saldo no dia. O bot avisa por mensagem quando lançar.</p>
+      </div>
+    </section>
+
     <!-- Conta -->
     <section id="aba-conta" class="aba" hidden>
       <h1 class="titulo">Conta</h1>
@@ -190,6 +266,7 @@
   <button type="button" data-aba="resumo" class="ativa">📊<span>Resumo</span></button>
   <button type="button" data-aba="lancar">➕<span>Lançar</span></button>
   <button type="button" data-aba="lista">🛒<span>Lista</span></button>
+  <button type="button" data-aba="agenda">📅<span>Agenda</span></button>
   <button type="button" data-aba="conta">⚙️<span>Conta</span></button>
 </nav>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

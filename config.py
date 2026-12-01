@@ -15,6 +15,9 @@ TOKEN = os.getenv("BOT_TOKEN")
 # ID do usuário autorizado
 AUTHORIZED_ID = 109787324
 
+# Fuso do aviso diário da agenda (ex.: America/Manaus). Vazio = horário local do servidor.
+TZ_NAME = os.getenv("TZ_NAME", "").strip()
+
 # Mini App (dashboard da carteira). Só é ativado se WEBAPP_URL estiver definida.
 # WEBAPP_URL = endereço HTTPS público (via Caddy) que o Telegram abre, ex: https://carteira.exemplo.com.br
 # O servidor interno escuta só em 127.0.0.1; o Caddy faz o proxy para ele.
