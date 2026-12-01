@@ -97,6 +97,9 @@
     <!-- Lista de compras -->
     <section id="aba-lista" class="aba" hidden>
       <h1 class="titulo">Lista de compras</h1>
+      <button id="btn-foto" type="button" class="secundario cheio">📷 Ler etiqueta por foto</button>
+      <input id="foto-input" type="file" accept="image/*" capture="environment" hidden>
+      <p id="foto-msg" class="previa foto-msg" role="status" aria-live="polite"></p>
       <form id="form-item" class="bloco form linha" autocomplete="off" novalidate>
         <label class="grande">Item
           <input id="item-nome" type="text" maxlength="80" placeholder="Ex.: feijão" required>

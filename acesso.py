@@ -59,6 +59,14 @@ def _conn() -> sqlite3.Connection:
         )
     """)
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS uso_ia (
+            user_id INTEGER NOT NULL,
+            dia     TEXT    NOT NULL,
+            qtd     INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (user_id, dia)
+        )
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS pins (
             user_id       INTEGER PRIMARY KEY,
             hash          TEXT    NOT NULL,
@@ -219,6 +227,58 @@ def listar() -> list:
             "ORDER BY CASE u.status WHEN 'pendente' THEN 0 WHEN 'ativo' THEN 1 ELSE 2 END, u.criado_em DESC"
         ).fetchall()
     return [{"id": i, "nome": n, "status": s, "criado_em": c, "pin": bool(p)} for i, n, s, c, p in rows]
+
+
+# ─── Limite diário de uso da IA (leitura de etiquetas) ────────────────────────
+
+def reservar_ia(user_id: int, limite_usuario: int, limite_global: int, dia: str = None) -> str:
+    """Reserva uma leitura. Devolve 'ok' | 'limite_usuario' | 'limite_global'.
+
+    Conta ANTES de chamar a IA (transação exclusiva: chamadas simultâneas não furam o teto);
+    quem chama devolve a reserva com devolver_ia() se o serviço falhar.
+    """
+    dia = dia or time.strftime("%Y-%m-%d")
+    conn = _conn()
+    conn.isolation_level = None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        do_usuario = conn.execute(
+            "SELECT qtd FROM uso_ia WHERE user_id = ? AND dia = ?", (user_id, dia)).fetchone()
+        do_usuario = do_usuario[0] if do_usuario else 0
+        total = conn.execute("SELECT COALESCE(SUM(qtd), 0) FROM uso_ia WHERE dia = ?", (dia,)).fetchone()[0]
+        if do_usuario >= limite_usuario:
+            resultado = "limite_usuario"
+        elif total >= limite_global:
+            resultado = "limite_global"
+        else:
+            conn.execute(
+                "INSERT INTO uso_ia (user_id, dia, qtd) VALUES (?, ?, 1) "
+                "ON CONFLICT(user_id, dia) DO UPDATE SET qtd = qtd + 1", (user_id, dia))
+            resultado = "ok"
+        conn.execute("COMMIT")
+        return resultado
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
+def devolver_ia(user_id: int, dia: str = None) -> None:
+    dia = dia or time.strftime("%Y-%m-%d")
+    with closing(_conn()) as conn, conn:
+        conn.execute("UPDATE uso_ia SET qtd = MAX(qtd - 1, 0) WHERE user_id = ? AND dia = ?", (user_id, dia))
+        conn.execute("DELETE FROM uso_ia WHERE dia < date(?, '-7 day')", (dia,))  # limpeza de dias antigos
+
+
+def usadas_ia(user_id: int, dia: str = None) -> int:
+    dia = dia or time.strftime("%Y-%m-%d")
+    with closing(_conn()) as conn:
+        row = conn.execute("SELECT qtd FROM uso_ia WHERE user_id = ? AND dia = ?", (user_id, dia)).fetchone()
+    return row[0] if row else 0
 
 
 # ─── PIN de segurança ─────────────────────────────────────────────────────────

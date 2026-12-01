@@ -50,8 +50,13 @@
     };
     if (estado.sessao) opcoes.headers['X-Sessao'] = estado.sessao;
     if (corpo !== undefined) {
-      opcoes.headers['Content-Type'] = 'application/json';
-      opcoes.body = JSON.stringify(corpo);
+      if (typeof Blob !== 'undefined' && corpo instanceof Blob) {   // foto: bytes da imagem
+        opcoes.headers['Content-Type'] = corpo.type || 'image/jpeg';
+        opcoes.body = corpo;
+      } else {
+        opcoes.headers['Content-Type'] = 'application/json';
+        opcoes.body = JSON.stringify(corpo);
+      }
     }
     return fetch(caminho, opcoes).then(function (r) {
       var renovada = r.headers.get('X-Sessao');   // o servidor renova a janela a cada uso
@@ -644,6 +649,63 @@
         desenharItens(d);
         nome.focus();
       }).catch(falha);
+  });
+
+  // ── Foto da etiqueta (leitura por IA no servidor) ──────────────────────────
+  var LADO_FOTO = 1280;
+
+  // Reduz a foto no celular antes de enviar: mais rápido e dentro do limite do servidor
+  function reduzirFoto(arquivo) {
+    function desenhar(fonte, largura, altura) {
+      var escala = Math.min(1, LADO_FOTO / Math.max(largura, altura));
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(largura * escala));
+      canvas.height = Math.max(1, Math.round(altura * escala));
+      canvas.getContext('2d').drawImage(fonte, 0, 0, canvas.width, canvas.height);
+      return new Promise(function (ok, erro) {
+        canvas.toBlob(function (b) { b ? ok(b) : erro(new Error('canvas')); }, 'image/jpeg', 0.85);
+      });
+    }
+    if (window.createImageBitmap) {
+      return createImageBitmap(arquivo).then(function (bmp) {
+        return desenhar(bmp, bmp.width, bmp.height).then(function (b) { if (bmp.close) bmp.close(); return b; });
+      });
+    }
+    return new Promise(function (ok, erro) {
+      var url = URL.createObjectURL(arquivo), img = new Image();
+      img.onload = function () { desenhar(img, img.naturalWidth, img.naturalHeight).then(ok, erro); URL.revokeObjectURL(url); };
+      img.onerror = function () { URL.revokeObjectURL(url); erro(new Error('imagem')); };
+      img.src = url;
+    });
+  }
+
+  $('btn-foto').addEventListener('click', function () { $('foto-input').click(); });
+  $('foto-input').addEventListener('change', function () {
+    var arquivo = this.files && this.files[0];
+    this.value = '';   // permite escolher a mesma foto de novo
+    if (!arquivo) return;
+    var msg = $('foto-msg'), botao = $('btn-foto');
+    msg.textContent = 'Lendo a etiqueta…';
+    botao.disabled = true;
+    reduzirFoto(arquivo).then(function (blob) {
+      return api('POST', '/api/lista/foto', blob);
+    }).then(function (r) {
+      botao.disabled = false;
+      // A IA só PREENCHE o formulário: a pessoa confere e confirma em "Adicionar"
+      if (r.nome) $('item-nome').value = r.nome;
+      if (r.valor !== null) $('item-valor').value = r.valor.toFixed(2).replace('.', ',');
+      marcarInvalido($('item-nome'), false); marcarInvalido($('item-valor'), false);
+      var partes = ['Li: ' + (r.nome || 'nome não identificado') + (r.valor !== null ? ' · ' + moeda(r.valor) : ' · preço não identificado')];
+      if (r.por_kg) partes.push('Preço por kg: ajuste o valor se for pesar.');
+      if (r.valor === null) partes.push('Preencha o valor.');
+      partes.push('Confira antes de adicionar. Leituras restantes hoje: ' + r.restantes + '.');
+      msg.textContent = partes.join(' ');
+      (r.valor === null ? $('item-valor') : $('item-qtd')).focus();
+    }).catch(function (e) {
+      botao.disabled = false;
+      msg.textContent = '';
+      toast(e.status ? e.message : 'Não consegui abrir essa foto. Tente tirar de novo.', true);
+    });
   });
 
   $('btn-finalizar').addEventListener('click', function () {

@@ -27,6 +27,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebAp
 
 import acesso
 import agenda
+import leitor
 import wallet
 from config import TOKEN, WEBAPP_HOST, WEBAPP_PORT, WEBAPP_URL
 
@@ -47,7 +48,7 @@ _CSP = (
     "default-src 'none'; "
     "script-src 'self' https://telegram.org; "
     "style-src 'self'; "
-    "img-src 'self' data:; "
+    "img-src 'self' data: blob:; "
     "connect-src 'self'; "
     "base-uri 'none'; "
     "frame-ancestors https://*.telegram.org https://telegram.org"
@@ -167,11 +168,15 @@ async def _bg(fn, *args):
 
 
 async def _corpo(request: web.Request) -> dict:
+    """Lê o corpo JSON (até CORPO_MAX_BYTES). O limite do servidor é maior só por causa da foto."""
+    if request.content_length is not None and request.content_length > CORPO_MAX_BYTES:
+        raise web.HTTPRequestEntityTooLarge(max_size=CORPO_MAX_BYTES, actual_size=request.content_length)
+    bruto = await request.read()
+    if len(bruto) > CORPO_MAX_BYTES:   # corpo em partes (sem Content-Length)
+        raise web.HTTPRequestEntityTooLarge(max_size=CORPO_MAX_BYTES, actual_size=len(bruto))
     try:
-        dados = await request.json()
-    except web.HTTPException:
-        raise  # ex.: 413 quando o corpo passa do limite
-    except Exception:
+        dados = json.loads(bruto)
+    except (ValueError, UnicodeDecodeError):
         raise _Requisicao("JSON inválido.")
     if not isinstance(dados, dict):
         raise _Requisicao("Corpo inválido.")
@@ -221,6 +226,8 @@ def _rota(exige: str):
                 return _erro("invalido", str(e), 400)
             except _Requisicao as e:
                 return _erro("requisicao_invalida", str(e), 400)
+            except leitor.ErroLeitura as e:
+                return _erro("leitura", str(e), 422)
             if definido and liberado and "X-Sessao" not in resp.headers:
                 resp.headers["X-Sessao"] = emitir_sessao(user["id"])  # renova a janela
             return resp
@@ -444,6 +451,13 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
         return _json(await _bg(wallet.lista_remover, user["id"], _id_da_url(request)))
 
     @_rota("acesso")
+    async def lista_foto(request, user, st, pin):
+        """Lê a etiqueta de uma foto (corpo = bytes da imagem). Devolve nome e valor SÓ para conferência."""
+        if request.content_type not in ("image/jpeg", "image/png", "image/webp"):
+            raise _Requisicao("Envie a foto como JPEG, PNG ou WEBP.")
+        return _json(await leitor.ler_etiqueta_async(user["id"], await request.read()))
+
+    @_rota("acesso")
     async def lista_limpar(request, user, st, pin):
         return _json(await _bg(wallet.lista_limpar, user["id"]))
 
@@ -557,7 +571,8 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
             raise _Requisicao("Ação inválida.")
         return _json(await _painel())
 
-    app = web.Application(client_max_size=CORPO_MAX_BYTES)
+    # O teto do servidor comporta a foto; os corpos JSON continuam limitados a CORPO_MAX_BYTES em _corpo()
+    app = web.Application(client_max_size=leitor.ENTRADA_MAX_BYTES + 4096)
     app["authenticate"] = authenticate
     app["bot"] = bot
 
@@ -578,6 +593,7 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
     r.add_get("/api/lista", lista_obter)
     r.add_post("/api/lista", lista_adicionar)
     r.add_delete("/api/lista/{id}", lista_remover)
+    r.add_post("/api/lista/foto", lista_foto)
     r.add_post("/api/lista/limpar", lista_limpar)
     r.add_post("/api/lista/finalizar", lista_finalizar)
     r.add_get("/api/receber", receber_listar)

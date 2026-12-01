@@ -142,7 +142,7 @@ async def handle_input_message(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def handle_photo_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Roteia fotos para o handler da wallet quando esperando item via OCR."""
+    """Roteia fotos para o handler da wallet quando esperando a foto de um item (leitura por IA)."""
     if not is_authorized(update):
         return
     await handle_wallet_photo(update, context)

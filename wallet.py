@@ -2,10 +2,8 @@
 Carteira de gastos — um banco SQLite por usuário em gastos/<user_id>.db
 """
 import math
-import os
 import re
 import sqlite3
-import tempfile
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -29,8 +27,6 @@ MESES_PT = [
     "", "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
     "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro",
 ]
-
-_easyocr_reader = None
 
 
 # ─── DB ──────────────────────────────────────────────────────────────────────
@@ -424,28 +420,7 @@ def lista_finalizar(user_id: int, categoria, abater, salvar) -> dict:
 
 # ─── OCR ─────────────────────────────────────────────────────────────────────
 
-def _get_ocr_reader():
-    global _easyocr_reader
-    if _easyocr_reader is None:
-        import easyocr
-        _easyocr_reader = easyocr.Reader(['pt', 'en'], gpu=False, verbose=False)
-    return _easyocr_reader
-
-
-async def _ocr_from_photo(photo_file) -> str:
-    tmp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp:
-            tmp_path = tmp.name
-        await photo_file.download_to_drive(tmp_path)
-        reader = _get_ocr_reader()
-        results = reader.readtext(tmp_path)
-        texts = [text for _, text, conf in results if conf > 0.3]
-        return ' '.join(texts)
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-
+# A leitura de etiqueta por foto é feita por IA de visão em leitor.py (o EasyOCR/PyTorch foi removido).
 
 def _parse_item_text(text: str) -> tuple:
     """Extrai (nome, valor) de 'feijão 13' ou 'arroz R$ 8,50'."""
@@ -824,8 +799,8 @@ async def handle_wallet_callback(query, context: ContextTypes.DEFAULT_TYPE) -> N
     elif data == "wallet_lista_add_foto":
         context.user_data["awaiting_command"] = "wallet_lista_foto"
         await query.edit_message_text(
-            "📷 *Envie a foto do item ou etiqueta de preço:*\n"
-            "_(na primeira vez pode demorar alguns segundos para carregar o OCR)_",
+            "📷 *Envie a foto do item ou da etiqueta de preço:*\n"
+            "_(a IA lê o nome e o preço; você confere antes de adicionar)_",
             parse_mode="Markdown",
         )
 
@@ -833,7 +808,7 @@ async def handle_wallet_callback(query, context: ContextTypes.DEFAULT_TYPE) -> N
         nome = context.user_data.get("wallet_ocr_nome")
         valor = context.user_data.get("wallet_ocr_valor")
         if not nome or not valor:
-            await query.answer("Dados do OCR não encontrados. Tente novamente.")
+            await query.answer("Dados da leitura não encontrados. Tente novamente.")
             return
         context.user_data["wallet_lista_nome_tmp"] = nome
         context.user_data["wallet_lista_valor_tmp"] = valor
@@ -1089,41 +1064,37 @@ async def handle_wallet_photo(update: Update, context: ContextTypes.DEFAULT_TYPE
     if context.user_data.get("awaiting_command") != "wallet_lista_foto":
         return False
 
-    msg = await update.message.reply_text("🔍 Processando imagem com OCR...")
+    import leitor  # import tardio: o leitor importa este módulo
 
+    async def manual(texto: str) -> bool:
+        await msg.edit_text(f"{texto}\n\nDigite manualmente: *nome valor*", parse_mode="Markdown")
+        context.user_data["awaiting_command"] = "wallet_lista_item"
+        return True
+
+    msg = await update.message.reply_text("🔍 Lendo a etiqueta com IA...")
     try:
         photo_file = await update.message.photo[-1].get_file()
-        raw_text = await _ocr_from_photo(photo_file)
-        nome, valor = _parse_item_text(raw_text)
+        bruto = bytes(await photo_file.download_as_bytearray())
+        r = await leitor.ler_etiqueta_async(update.effective_user.id, bruto)
+    except leitor.ErroLeitura as e:
+        return await manual(f"⚠️ {_esc(str(e))}")
+    except Exception:
+        return await manual("❌ Não consegui processar a imagem.")
 
-        if nome is None or valor is None:
-            await msg.edit_text(
-                f"⚠️ Não consegui identificar item e valor na imagem.\n"
-                f"Texto detectado: _{_esc(raw_text or 'nenhum')}_\n\n"
-                "Digite manualmente: *nome valor*",
-                parse_mode="Markdown",
-            )
-            context.user_data["awaiting_command"] = "wallet_lista_item"
-            return True
+    nome, valor = r["nome"], r["valor"]
+    if nome is None or valor is None:
+        return await manual(f"⚠️ A IA não leu {'o preço' if valor is None else 'o nome'} com segurança.")
 
-        context.user_data["wallet_ocr_nome"] = nome
-        context.user_data["wallet_ocr_valor"] = valor
-        context.user_data["awaiting_command"] = None
-
-        await msg.edit_text(
-            f"📷 *OCR detectou:*\n\n"
-            f"📦 Nome: *{_esc(nome)}*\n"
-            f"💵 Valor: *{_fmt(valor)}*\n\n"
-            "Está correto?",
-            reply_markup=_kbd_confirmar_ocr(),
-            parse_mode="Markdown",
-        )
-
-    except Exception as e:
-        await msg.edit_text(
-            f"❌ Erro ao processar imagem: {_esc(str(e))}\n\nDigite manualmente: *nome valor*",
-            parse_mode="Markdown",
-        )
-        context.user_data["awaiting_command"] = "wallet_lista_item"
-
+    context.user_data["wallet_ocr_nome"] = nome
+    context.user_data["wallet_ocr_valor"] = valor
+    context.user_data["awaiting_command"] = None
+    aviso_kg = "\n⚖️ _Preço por kg: ajuste o valor se for pesar._" if r["por_kg"] else ""
+    await msg.edit_text(
+        f"📷 *A IA leu:*\n\n"
+        f"📦 Nome: *{_esc(nome)}*\n"
+        f"💵 Valor: *{_fmt(valor)}*{aviso_kg}\n\n"
+        "Está correto?",
+        reply_markup=_kbd_confirmar_ocr(),
+        parse_mode="Markdown",
+    )
     return True
