@@ -174,3 +174,19 @@ button:disabled { opacity: .5; cursor: default; }
 /* Em formulário em coluna o rótulo não pode crescer na vertical */
 .form:not(.linha) label { flex: none; }
 .acoes .secundario { background: var(--bg); }
+
+/* ─── PIN ────────────────────────────────────────────────────────────────── */
+input[type="password"] {
+  width: 100%; min-height: 46px; padding: 10px 12px; font: inherit; font-size: 1.1rem; letter-spacing: .2em;
+  color: var(--texto); background: var(--bg2); border: 1px solid transparent; border-radius: 12px;
+}
+input[type="password"]:focus-visible { outline: 2px solid var(--destaque); outline-offset: 1px; }
+.pin-form { width: 100%; max-width: 280px; text-align: left; }
+.pin-form input { text-align: center; }
+.erro-txt { margin: 0; color: var(--ruim); font-size: .9rem; text-align: center; }
+.sub-texto { margin: 0 0 12px; color: var(--suave); font-size: .9rem; }
+.texto-perigo { color: var(--ruim); }
+.acoes-topo { margin: 12px 0 0; }
+/* Na tela de PIN não há cartão atrás: o campo precisa de fundo e borda próprios */
+.pin-form input { background: var(--bg); border: 1px solid var(--suave); }
+.pin-form label { color: var(--suave); }

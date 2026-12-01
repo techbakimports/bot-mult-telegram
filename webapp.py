@@ -16,13 +16,14 @@ import hashlib
 import hmac
 import json
 import logging
+import secrets
 import time
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl
 
 from aiohttp import web
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebApp, WebAppInfo
 
 import acesso
 import wallet
@@ -106,6 +107,36 @@ def _autenticar_telegram(request: web.Request):
     return validate_init_data(request.headers.get("X-Telegram-Init-Data", ""), TOKEN)
 
 
+# ─── Sessão liberada por PIN ──────────────────────────────────────────────────
+# Depois de acertar o PIN o servidor entrega um token assinado (HMAC) que vale poucos minutos
+# e é renovado a cada chamada (janela deslizante). O segredo nasce a cada início do bot,
+# então reiniciar o bot exige digitar o PIN de novo. O token fica só na memória da página.
+
+SEGREDO_SESSAO = secrets.token_bytes(32)
+SESSAO_TTL = 20 * 60  # segundos sem usar até pedir o PIN de novo
+
+
+def _assinar_sessao(base: str) -> str:
+    return hmac.new(SEGREDO_SESSAO, base.encode(), hashlib.sha256).hexdigest()
+
+
+def emitir_sessao(user_id: int, agora: float = None) -> str:
+    exp = int((time.time() if agora is None else agora) + SESSAO_TTL)
+    base = f"{user_id}.{exp}"
+    return f"{base}.{_assinar_sessao(base)}"
+
+
+def sessao_valida(token: str, user_id: int, agora: float = None) -> bool:
+    partes = (token or "").split(".")
+    if len(partes) != 3 or not (partes[0].isdigit() and partes[1].isdigit()):
+        return False
+    base = f"{partes[0]}.{partes[1]}"
+    if not hmac.compare_digest(_assinar_sessao(base), partes[2]):
+        return False
+    agora = time.time() if agora is None else agora
+    return int(partes[0]) == user_id and agora < int(partes[1]) <= agora + SESSAO_TTL + 5
+
+
 # ─── Utilidades de resposta ───────────────────────────────────────────────────
 
 def _json(dados: dict, status: int = 200) -> web.Response:
@@ -159,10 +190,12 @@ def _nome_exibicao(user: dict) -> str:
 
 
 def _rota(exige: str):
-    """Decorador: autentica e confere o nível de acesso.
+    """Decorador: autentica, confere o nível de acesso e a liberação por PIN.
 
     exige: 'validado' (qualquer conta Telegram válida), 'acesso' (admin/ativo) ou 'admin'.
-    O handler recebe (request, user, status_acesso).
+    O handler recebe (request, user, status_acesso, pin) com pin = {"definido", "liberado"}:
+    quem tem PIN só fica "liberado" com um token de sessão válido; o administrador sem PIN
+    ainda não está liberado (precisa criar um). Usuário comum sem PIN é liberado direto.
     """
     def deco(fn):
         async def wrapper(request: web.Request) -> web.Response:
@@ -174,12 +207,22 @@ def _rota(exige: str):
                 return _erro("sem_acesso", "Você não tem acesso à carteira.", 403)
             if exige == "admin" and st != "admin":
                 return _erro("sem_acesso", "Apenas o administrador pode fazer isso.", 403)
+
+            definido = await _bg(acesso.tem_pin, user["id"]) if st in ("admin", "ativo") else False
+            sessao_ok = sessao_valida(request.headers.get("X-Sessao", ""), user["id"])
+            liberado = sessao_ok if definido else (st == "ativo")
+            if exige in ("acesso", "admin") and not liberado:
+                return _erro("pin_necessario", "Digite seu PIN para continuar.", 403)
+
             try:
-                return await fn(request, user, st)
+                resp = await fn(request, user, st, {"definido": definido, "liberado": liberado})
             except wallet.ErroValidacao as e:
                 return _erro("invalido", str(e), 400)
             except _Requisicao as e:
                 return _erro("requisicao_invalida", str(e), 400)
+            if definido and liberado and "X-Sessao" not in resp.headers:
+                resp.headers["X-Sessao"] = emitir_sessao(user["id"])  # renova a janela
+            return resp
         return wrapper
     return deco
 
@@ -231,20 +274,92 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
     # ── Sessão / login ──────────────────────────────────────────────────────
 
     @_rota("validado")
-    async def me(request, user, st):
+    async def me(request, user, st, pin):
         resposta = {
             "status": st,
             "id": user["id"],
             "nome": _nome_exibicao(user),
             "admin": st == "admin",
+            "pin_definido": pin["definido"],
         }
         if st in ("admin", "ativo"):
-            resposta["categorias"] = [{"chave": k, "rotulo": v} for k, v in wallet.CATEGORIAS.items()]
-            resposta["saldo"] = await _bg(wallet.saldo_obter, user["id"])
+            if pin["liberado"]:
+                resposta["categorias"] = [{"chave": k, "rotulo": v} for k, v in wallet.CATEGORIAS.items()]
+                resposta["saldo"] = await _bg(wallet.saldo_obter, user["id"])
+            elif pin["definido"]:
+                resposta["bloqueado"] = True   # precisa digitar o PIN
+            else:
+                resposta["criar_pin"] = True   # administrador ainda sem PIN: precisa criar
         return _json(resposta)
 
+    # ── PIN ─────────────────────────────────────────────────────────────────
+
+    def _exigir_membro(st):
+        if st not in ("admin", "ativo"):
+            raise _Requisicao("Você não tem acesso à carteira.")
+
+    def _tentativa(resultado, restante):
+        """Converte o resultado de verificar_pin em erro HTTP (ou None se acertou)."""
+        if resultado == "ok":
+            return None
+        if resultado == "bloqueado":
+            minutos = max(1, (restante + 59) // 60)
+            return _erro("pin_bloqueado", f"Muitas tentativas. Tente de novo em {minutos} min.", 429)
+        if resultado == "errado":
+            return _erro("pin_incorreto", f"PIN incorreto. Restam {restante} tentativa(s).", 401)
+        return _erro("pin_necessario", "PIN não definido.", 400)
+
     @_rota("validado")
-    async def pedir_acesso(request, user, st):
+    async def pin_definir(request, user, st, pin):
+        _exigir_membro(st)
+        if pin["definido"]:
+            raise _Requisicao("Você já tem um PIN. Use a opção de alterar.")
+        d = await _corpo(request)
+        if not acesso.pin_valido(d.get("pin")):
+            raise wallet.ErroValidacao("O PIN deve ter de 4 a 8 números.")
+        await _bg(acesso.definir_pin, user["id"], d["pin"])
+        return _json({"sessao": emitir_sessao(user["id"])}, 201)
+
+    @_rota("validado")
+    async def pin_verificar(request, user, st, pin):
+        _exigir_membro(st)
+        d = await _corpo(request)
+        resultado, restante = await _bg(acesso.verificar_pin, user["id"], d.get("pin"))
+        erro = _tentativa(resultado, restante)
+        if erro is not None:
+            return erro
+        return _json({"sessao": emitir_sessao(user["id"])})
+
+    @_rota("validado")
+    async def pin_alterar(request, user, st, pin):
+        _exigir_membro(st)
+        d = await _corpo(request)
+        if not pin["definido"]:
+            raise _Requisicao("Você ainda não tem PIN.")
+        if not acesso.pin_valido(d.get("novo")):
+            raise wallet.ErroValidacao("O novo PIN deve ter de 4 a 8 números.")
+        resultado, restante = await _bg(acesso.verificar_pin, user["id"], d.get("atual"))
+        erro = _tentativa(resultado, restante)
+        if erro is not None:
+            return erro
+        await _bg(acesso.definir_pin, user["id"], d["novo"])
+        return _json({"sessao": emitir_sessao(user["id"])})
+
+    @_rota("validado")
+    async def pin_remover(request, user, st, pin):
+        _exigir_membro(st)
+        if st == "admin":
+            raise _Requisicao("O administrador não pode remover o PIN.")
+        d = await _corpo(request)
+        resultado, restante = await _bg(acesso.verificar_pin, user["id"], d.get("atual"))
+        erro = _tentativa(resultado, restante)
+        if erro is not None:
+            return erro
+        await _bg(acesso.remover_pin, user["id"])
+        return _json({"ok": True})
+
+    @_rota("validado")
+    async def pedir_acesso(request, user, st, pin):
         nome = _nome_exibicao(user)
         resultado = await _bg(acesso.pedir_acesso, user["id"], nome)
         if resultado == "criado":
@@ -254,7 +369,7 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
     # ── Carteira ────────────────────────────────────────────────────────────
 
     @_rota("acesso")
-    async def dashboard(request, user, st):
+    async def dashboard(request, user, st, pin):
         agora = datetime.now()
         try:
             mes = int(request.query.get("mes", agora.month))
@@ -266,7 +381,7 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
         return _json(await _bg(wallet.dashboard_data, user["id"], mes, ano))
 
     @_rota("acesso")
-    async def lancar(request, user, st):
+    async def lancar(request, user, st, pin):
         d = await _corpo(request)
         return _json(await _bg(
             wallet.lancar_gasto, user["id"], d.get("categoria"), d.get("valor"),
@@ -274,16 +389,16 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
         ), 201)
 
     @_rota("acesso")
-    async def excluir_gasto(request, user, st):
+    async def excluir_gasto(request, user, st, pin):
         return _json(await _bg(wallet.excluir_gasto, user["id"], _id_da_url(request)))
 
     @_rota("acesso")
-    async def saldo_adicionar(request, user, st):
+    async def saldo_adicionar(request, user, st, pin):
         d = await _corpo(request)
         return _json(await _bg(wallet.adicionar_saldo, user["id"], d.get("valor")))
 
     @_rota("acesso")
-    async def saldo_zerar(request, user, st):
+    async def saldo_zerar(request, user, st, pin):
         d = await _corpo(request)
         if d.get("confirmar") is not True:
             raise _Requisicao("Confirmação obrigatória.")
@@ -292,26 +407,26 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
     # ── Lista de compras ────────────────────────────────────────────────────
 
     @_rota("acesso")
-    async def lista_obter(request, user, st):
+    async def lista_obter(request, user, st, pin):
         return _json(await _bg(wallet.lista_obter, user["id"]))
 
     @_rota("acesso")
-    async def lista_adicionar(request, user, st):
+    async def lista_adicionar(request, user, st, pin):
         d = await _corpo(request)
         return _json(await _bg(
             wallet.lista_adicionar, user["id"], d.get("nome"), d.get("valor_unit"), d.get("quantidade", 1)
         ), 201)
 
     @_rota("acesso")
-    async def lista_remover(request, user, st):
+    async def lista_remover(request, user, st, pin):
         return _json(await _bg(wallet.lista_remover, user["id"], _id_da_url(request)))
 
     @_rota("acesso")
-    async def lista_limpar(request, user, st):
+    async def lista_limpar(request, user, st, pin):
         return _json(await _bg(wallet.lista_limpar, user["id"]))
 
     @_rota("acesso")
-    async def lista_finalizar(request, user, st):
+    async def lista_finalizar(request, user, st, pin):
         d = await _corpo(request)
         return _json(await _bg(
             wallet.lista_finalizar, user["id"], d.get("categoria"), d.get("abater"), d.get("salvar")
@@ -320,11 +435,11 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
     # ── Administração de usuários ───────────────────────────────────────────
 
     @_rota("admin")
-    async def usuarios_listar(request, user, st):
+    async def usuarios_listar(request, user, st, pin):
         return _json({"usuarios": await _bg(acesso.listar)})
 
     @_rota("admin")
-    async def usuarios_adicionar(request, user, st):
+    async def usuarios_adicionar(request, user, st, pin):
         d = await _corpo(request)
         uid = d.get("id")
         if not acesso.id_valido(uid) or uid == acesso.ADMIN_ID:
@@ -334,7 +449,7 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
         return _json({"usuarios": await _bg(acesso.listar)}, 201)
 
     @_rota("admin")
-    async def usuarios_acao(request, user, st):
+    async def usuarios_acao(request, user, st, pin):
         uid, acao = _id_da_url(request), request.match_info["acao"]
         if not acesso.id_valido(uid) or uid == acesso.ADMIN_ID:
             raise _Requisicao("ID de usuário inválido.")
@@ -345,6 +460,8 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
             await _bg(acesso.definir, uid, "negado")
         elif acao == "remover":
             await _bg(acesso.remover, uid)
+        elif acao == "resetpin":
+            await _bg(acesso.remover_pin, uid)
         else:
             raise _Requisicao("Ação inválida.")
         return _json({"usuarios": await _bg(acesso.listar)})
@@ -358,6 +475,10 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
     r = app.router
     r.add_get("/api/me", me)
     r.add_post("/api/acesso/pedir", pedir_acesso)
+    r.add_post("/api/pin/definir", pin_definir)
+    r.add_post("/api/pin/verificar", pin_verificar)
+    r.add_post("/api/pin/alterar", pin_alterar)
+    r.add_post("/api/pin/remover", pin_remover)
     r.add_get("/api/dashboard", dashboard)
     r.add_post("/api/gastos", lancar)
     r.add_delete("/api/gastos/{id}", excluir_gasto)
@@ -385,6 +506,12 @@ async def start_webapp(application) -> None:
         await runner.setup()
         await web.TCPSite(runner, WEBAPP_HOST, WEBAPP_PORT).start()
         application.bot_data["webapp_runner"] = runner
+        try:
+            await application.bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="Carteira", web_app=WebAppInfo(url=WEBAPP_URL))
+            )
+        except Exception:
+            logger.exception("Não foi possível definir o botão de menu do Telegram")
         print(f"✅ Mini App em http://{WEBAPP_HOST}:{WEBAPP_PORT} (público: {WEBAPP_URL})")
     except Exception:
         logger.exception("Não foi possível iniciar o Mini App (o bot segue funcionando)")

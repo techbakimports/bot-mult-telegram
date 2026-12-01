@@ -19,7 +19,9 @@
   var hoje = new Date();
   var estado = {
     mes: hoje.getMonth() + 1, ano: hoje.getFullYear(), todos: false, dados: null, req: 0,
-    me: null, categorias: [], catGasto: null, catFinal: null, aba: 'resumo', resumoDesatualizado: true
+    me: null, categorias: [], catGasto: null, catFinal: null, aba: 'resumo', resumoDesatualizado: true,
+    sessao: null,        // token de sessão do PIN (só na memória da página)
+    logado: false, pinDefinido: false, modoPin: 'verificar', ocultoEm: 0
   };
 
   function $(id) { return document.getElementById(id); }
@@ -46,15 +48,20 @@
       method: metodo, cache: 'no-store',
       headers: { 'X-Telegram-Init-Data': tg ? tg.initData : '' }
     };
+    if (estado.sessao) opcoes.headers['X-Sessao'] = estado.sessao;
     if (corpo !== undefined) {
       opcoes.headers['Content-Type'] = 'application/json';
       opcoes.body = JSON.stringify(corpo);
     }
     return fetch(caminho, opcoes).then(function (r) {
+      var renovada = r.headers.get('X-Sessao');   // o servidor renova a janela a cada uso
+      if (renovada) estado.sessao = renovada;
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (!r.ok) {
           var e = new Error(j.mensagem || 'Não foi possível concluir. Tente novamente.');
           e.status = r.status; e.codigo = j.erro;
+          // Sessão expirou (ou o bot reiniciou): volta para a tela do PIN
+          if (e.codigo === 'pin_necessario' && estado.logado) bloquear();
           throw e;
         }
         return j;
@@ -121,11 +128,15 @@
 
   function iniciar() {
     $('tela-login').hidden = true;
+    $('tela-pin').hidden = true;
     aviso('Carregando…', false);
     api('GET', '/api/me').then(function (me) {
       aviso('', false);
       estado.me = me;
-      if (me.status === 'admin' || me.status === 'ativo') entrar(me); else mostrarLogin(me);
+      if (me.status !== 'admin' && me.status !== 'ativo') mostrarLogin(me);
+      else if (me.bloqueado) mostrarPin('verificar', me);
+      else if (me.criar_pin) mostrarPin('criar', me);
+      else entrar(me);
     }).catch(function (e) {
       aviso(e.status === 401
         ? 'Acesso negado. Abra a Carteira pelo botão dentro do Telegram.'
@@ -165,7 +176,118 @@
     }).catch(falha);
   });
 
+  // ── PIN ────────────────────────────────────────────────────────────────────
+  function bloquear() {
+    estado.sessao = null;
+    estado.logado = false;
+    iniciar();
+  }
+
+  function erroPin(texto) {
+    var e = $('pin-erro');
+    e.textContent = texto || '';
+    e.hidden = !texto;
+  }
+
+  function soNumeros(input) {
+    input.addEventListener('input', function () { input.value = input.value.replace(/[^0-9]/g, ''); });
+  }
+  ['pin-campo', 'pin-conf', 'pc-atual', 'pc-novo', 'pc-conf'].forEach(function (id) { soNumeros($(id)); });
+
+  function mostrarPin(modo, me) {
+    estado.modoPin = modo;
+    estado.logado = false;
+    $('app').hidden = true;
+    $('tabs').hidden = true;
+    $('tela-login').hidden = true;
+    $('tela-pin').hidden = false;
+    var criar = modo === 'criar';
+    $('pin-titulo').textContent = criar ? 'Crie seu PIN' : 'Digite seu PIN';
+    $('pin-msg').textContent = criar
+      ? 'Escolha de 4 a 8 números para proteger a sua carteira. Você vai digitá-lo sempre que abrir o app.'
+      : (me && me.nome ? 'Olá, ' + me.nome + '.' : '');
+    $('pin-conf-label').hidden = !criar;
+    $('pin-enviar').textContent = criar ? 'Criar PIN' : 'Entrar';
+    $('pin-campo').value = '';
+    $('pin-conf').value = '';
+    erroPin('');
+    try { $('pin-campo').focus(); } catch (e) { /* sem foco */ }
+  }
+
+  $('form-pin').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var campo = $('pin-campo'), v = campo.value, criar = estado.modoPin === 'criar';
+    if (!/^[0-9]{4,8}$/.test(v)) { erroPin('Use de 4 a 8 números.'); return; }
+    if (criar && v !== $('pin-conf').value) { erroPin('Os dois PINs não são iguais.'); return; }
+    erroPin('');
+    enviar($('pin-enviar'), api('POST', criar ? '/api/pin/definir' : '/api/pin/verificar', { pin: v }))
+      .then(function (r) {
+        estado.sessao = r.sessao;
+        campo.value = ''; $('pin-conf').value = '';
+        iniciar();
+      }).catch(function (e) {
+        erroPin(e.message);
+        campo.value = ''; $('pin-conf').value = '';
+        campo.focus();
+      });
+  });
+
+  // Seção "PIN de segurança" da aba Conta
+  function atualizarPinConta() {
+    var definido = estado.pinDefinido, admin = !!(estado.me && estado.me.admin);
+    $('pin-status').textContent = definido
+      ? 'PIN ativo: o app pede o PIN ao abrir e depois de alguns minutos parado.'
+      : 'Sem PIN. Recomendado criar um para proteger seus dados.';
+    $('pc-atual-label').hidden = !definido;
+    $('pc-salvar').textContent = definido ? 'Alterar PIN' : 'Criar PIN';
+    $('btn-bloquear').hidden = !definido;
+    $('btn-remover-pin').hidden = !definido || admin;
+  }
+
+  $('form-pin-conta').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var definido = estado.pinDefinido, atual = $('pc-atual'), novo = $('pc-novo'), conf = $('pc-conf');
+    if (definido && !/^[0-9]{4,8}$/.test(atual.value)) { toast('Digite o PIN atual.', true); atual.focus(); return; }
+    if (!/^[0-9]{4,8}$/.test(novo.value)) { toast('O novo PIN deve ter de 4 a 8 números.', true); novo.focus(); return; }
+    if (novo.value !== conf.value) { toast('Os dois PINs não são iguais.', true); conf.focus(); return; }
+    var chamada = definido
+      ? api('POST', '/api/pin/alterar', { atual: atual.value, novo: novo.value })
+      : api('POST', '/api/pin/definir', { pin: novo.value });
+    enviar($('pc-salvar'), chamada).then(function (r) {
+      estado.sessao = r.sessao;
+      estado.pinDefinido = true;
+      atual.value = ''; novo.value = ''; conf.value = '';
+      atualizarPinConta();
+      toast(definido ? 'PIN alterado.' : 'PIN criado.', false);
+    }).catch(function (e) { atual.value = ''; falha(e); });
+  });
+
+  $('btn-bloquear').addEventListener('click', bloquear);
+
+  $('btn-remover-pin').addEventListener('click', function () {
+    var atual = $('pc-atual');
+    if (!/^[0-9]{4,8}$/.test(atual.value)) { toast('Digite o PIN atual para removê-lo.', true); atual.focus(); return; }
+    confirmar('Remover o PIN? O app deixará de pedir o PIN ao abrir.', function () {
+      api('POST', '/api/pin/remover', { atual: atual.value }).then(function () {
+        estado.pinDefinido = false;
+        estado.sessao = null;
+        atual.value = '';
+        atualizarPinConta();
+        toast('PIN removido.', false);
+      }).catch(function (e) { atual.value = ''; falha(e); });
+    });
+  });
+
+  // Bloqueia sozinho se o app ficou em segundo plano por mais de 1 minuto
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { estado.ocultoEm = Date.now(); return; }
+    if (estado.logado && estado.pinDefinido && estado.ocultoEm && Date.now() - estado.ocultoEm > 60000) bloquear();
+  });
+
   function entrar(me) {
+    estado.logado = true;
+    estado.pinDefinido = !!me.pin_definido;
+    atualizarPinConta();
     estado.categorias = me.categorias || [];
     construirChips('chips-gasto', 'catGasto');
     construirChips('chips-final', 'catFinal');
@@ -533,7 +655,11 @@
 
   // ── Conta (saldo e usuários) ───────────────────────────────────────────────
   function carregarConta() {
-    api('GET', '/api/me').then(function (me) { setSaldo(me.saldo); }).catch(falha);
+    api('GET', '/api/me').then(function (me) {
+      setSaldo(me.saldo);
+      estado.pinDefinido = !!me.pin_definido;
+      atualizarPinConta();
+    }).catch(falha);
     if (estado.me && estado.me.admin) carregarUsuarios();
   }
 
@@ -580,6 +706,7 @@
       var botoes = h('span', 'botoes');
       if (u.status !== 'ativo') botoes.appendChild(botaoUsuario('✓', 'Aprovar ' + (u.nome || u.id), u.id, 'aprovar', 'ok'));
       if (u.status === 'pendente') botoes.appendChild(botaoUsuario('✕', 'Recusar ' + (u.nome || u.id), u.id, 'recusar', ''));
+      if (u.pin) botoes.appendChild(botaoUsuario('🔑', 'Apagar o PIN de ' + (u.nome || u.id), u.id, 'resetpin', ''));
       if (u.status !== 'pendente') botoes.appendChild(botaoUsuario('🗑', 'Remover ' + (u.nome || u.id), u.id, 'remover', ''));
       li.appendChild(botoes);
       ul.appendChild(li);
@@ -594,7 +721,9 @@
       var executar = function () {
         api('POST', '/api/admin/usuarios/' + id + '/' + acao, {}).then(desenharUsuarios).catch(falha);
       };
-      if (acao === 'remover') confirmar('Remover este usuário? Os dados dele ficam guardados.', executar); else executar();
+      if (acao === 'remover') confirmar('Remover este usuário? Os dados dele ficam guardados.', executar);
+      else if (acao === 'resetpin') confirmar('Apagar o PIN deste usuário? Ele poderá criar outro.', executar);
+      else executar();
     });
     return b;
   }

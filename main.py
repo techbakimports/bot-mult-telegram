@@ -70,9 +70,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("Imagem", callback_data="imagem"), InlineKeyboardButton("Converter Img", callback_data="conv_img")],
         [InlineKeyboardButton("🎲 Sorteio", callback_data="sorteio"), InlineKeyboardButton("💰 Carteira", callback_data="carteira")],
     ]
-    
+    if WEBAPP_URL:
+        keyboard.append([InlineKeyboardButton("📱 Carteira (app)", web_app=WebAppInfo(url=WEBAPP_URL))])
+
     reply_markup = InlineKeyboardMarkup(keyboard)
-    
+
     await update.message.reply_text(
         "Bot online e funcionando!\n\nEscolha uma opção:",
         reply_markup=reply_markup

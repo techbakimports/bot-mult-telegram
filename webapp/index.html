@@ -20,6 +20,23 @@
     <button id="pedir-acesso" type="button" class="primario" hidden>Pedir acesso</button>
   </section>
 
+  <!-- PIN: digitar (verificar) ou criar -->
+  <section id="tela-pin" class="login" hidden>
+    <div class="login-icone" aria-hidden="true">🔒</div>
+    <h1 id="pin-titulo">Digite seu PIN</h1>
+    <p id="pin-msg" class="login-msg"></p>
+    <form id="form-pin" class="form pin-form" autocomplete="off" novalidate>
+      <label>PIN
+        <input id="pin-campo" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+      </label>
+      <label id="pin-conf-label" hidden>Repita o PIN
+        <input id="pin-conf" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+      </label>
+      <p id="pin-erro" class="erro-txt" role="alert" hidden></p>
+      <button id="pin-enviar" type="submit" class="primario">Entrar</button>
+    </form>
+  </section>
+
   <div id="app" hidden>
     <!-- Resumo -->
     <section id="aba-resumo" class="aba">
@@ -128,6 +145,26 @@
           <button type="submit" class="primario">Adicionar</button>
         </form>
         <button id="btn-zerar" type="button" class="perigo">Zerar saldo</button>
+      </section>
+      <section class="bloco">
+        <h2>PIN de segurança</h2>
+        <p id="pin-status" class="sub-texto"></p>
+        <form id="form-pin-conta" class="form" autocomplete="off" novalidate>
+          <label id="pc-atual-label" hidden>PIN atual
+            <input id="pc-atual" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+          </label>
+          <label>Novo PIN (4 a 8 números)
+            <input id="pc-novo" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+          </label>
+          <label>Repita o novo PIN
+            <input id="pc-conf" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+          </label>
+          <button id="pc-salvar" type="submit" class="primario">Salvar PIN</button>
+        </form>
+        <div class="acoes acoes-topo">
+          <button id="btn-bloquear" type="button" class="secundario" hidden>Bloquear agora</button>
+          <button id="btn-remover-pin" type="button" class="secundario texto-perigo" hidden>Remover PIN</button>
+        </div>
       </section>
       <section id="bloco-admin" class="bloco" hidden>
         <h2>Usuários com acesso</h2>

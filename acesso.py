@@ -10,8 +10,12 @@ Controle de acesso ao Mini App (quem pode entrar e usar uma carteira).
 
 A identidade (user_id) vem SEMPRE do initData assinado pelo Telegram, nunca do cliente.
 """
+import hashlib
+import hmac
 import re
+import secrets
 import sqlite3
+import time
 from contextlib import closing
 
 import wallet
@@ -21,6 +25,12 @@ ADMIN_ID = AUTHORIZED_ID
 MAX_PENDENTES = 20  # trava contra enxurrada de pedidos de desconhecidos
 
 _CONTROLE = re.compile(r"[\x00-\x1f\x7f]")
+
+# PIN de segurança: 4 a 8 dígitos, guardado só como hash (PBKDF2 com sal individual).
+PIN_RE = re.compile(r"[0-9]{4,8}")  # só 0-9 (\d aceitaria dígitos de outros alfabetos)
+PIN_MAX_FALHAS = 5        # erros seguidos antes de bloquear
+PIN_BLOQUEIO_S = 300      # duração do bloqueio, em segundos
+_PIN_ITERACOES = 120_000
 
 
 def _conn() -> sqlite3.Connection:
@@ -33,6 +43,16 @@ def _conn() -> sqlite3.Connection:
             nome          TEXT    NOT NULL DEFAULT '',
             status        TEXT    NOT NULL CHECK (status IN ('pendente', 'ativo', 'negado')),
             criado_em     TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+            atualizado_em TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS pins (
+            user_id       INTEGER PRIMARY KEY,
+            hash          TEXT    NOT NULL,
+            sal           TEXT    NOT NULL,
+            falhas        INTEGER NOT NULL DEFAULT 0,
+            bloqueado_ate REAL    NOT NULL DEFAULT 0,
             atualizado_em TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
         )
     """)
@@ -119,7 +139,105 @@ def remover(user_id: int) -> bool:
 def listar() -> list:
     with closing(_conn()) as conn:
         rows = conn.execute(
-            "SELECT user_id, nome, status, criado_em FROM usuarios "
-            "ORDER BY CASE status WHEN 'pendente' THEN 0 WHEN 'ativo' THEN 1 ELSE 2 END, criado_em DESC"
+            "SELECT u.user_id, u.nome, u.status, u.criado_em, "
+            "       EXISTS (SELECT 1 FROM pins p WHERE p.user_id = u.user_id) "
+            "FROM usuarios u "
+            "ORDER BY CASE u.status WHEN 'pendente' THEN 0 WHEN 'ativo' THEN 1 ELSE 2 END, u.criado_em DESC"
         ).fetchall()
-    return [{"id": i, "nome": n, "status": s, "criado_em": c} for i, n, s, c in rows]
+    return [{"id": i, "nome": n, "status": s, "criado_em": c, "pin": bool(p)} for i, n, s, c, p in rows]
+
+
+# ─── PIN de segurança ─────────────────────────────────────────────────────────
+
+def pin_valido(pin) -> bool:
+    return isinstance(pin, str) and PIN_RE.fullmatch(pin) is not None
+
+
+def _hash_pin(pin: str, sal: bytes) -> str:
+    return hashlib.pbkdf2_hmac("sha256", pin.encode(), sal, _PIN_ITERACOES).hex()
+
+
+def tem_pin(user_id: int) -> bool:
+    if not id_valido(user_id):
+        return False
+    with closing(_conn()) as conn:
+        return conn.execute("SELECT 1 FROM pins WHERE user_id = ?", (user_id,)).fetchone() is not None
+
+
+def definir_pin(user_id: int, pin: str) -> bool:
+    """Cria ou troca o PIN (quem chama já conferiu a permissão). False se PIN/ID inválidos."""
+    if not id_valido(user_id) or not pin_valido(pin):
+        return False
+    sal = secrets.token_bytes(16)
+    with closing(_conn()) as conn, conn:
+        conn.execute(
+            "INSERT INTO pins (user_id, hash, sal) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET hash = excluded.hash, sal = excluded.sal, "
+            "falhas = 0, bloqueado_ate = 0, atualizado_em = datetime('now', 'localtime')",
+            (user_id, _hash_pin(pin, sal), sal.hex()),
+        )
+    return True
+
+
+def remover_pin(user_id: int) -> bool:
+    """Apaga o PIN (reset). Usado pelo administrador e pelo script resetar_pin.py."""
+    if not id_valido(user_id):
+        return False
+    with closing(_conn()) as conn, conn:
+        return conn.execute("DELETE FROM pins WHERE user_id = ?", (user_id,)).rowcount > 0
+
+
+def verificar_pin(user_id: int, pin, agora: float = None) -> tuple:
+    """Confere o PIN. Devolve ('ok'|'errado'|'bloqueado'|'sem_pin', número).
+
+    'errado' traz as tentativas restantes; 'bloqueado' traz os segundos até liberar.
+    Depois de PIN_MAX_FALHAS erros seguidos a conta fica bloqueada por PIN_BLOQUEIO_S
+    (mesmo que o PIN certo seja digitado nesse período). A checagem roda numa transação
+    exclusiva para que tentativas simultâneas não driblem o contador.
+    """
+    if not id_valido(user_id):
+        return "sem_pin", 0
+    agora = time.time() if agora is None else agora
+    conn = _conn()
+    conn.isolation_level = None  # transação manual
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT hash, sal, falhas, bloqueado_ate FROM pins WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        if not row:
+            conn.execute("COMMIT")
+            return "sem_pin", 0
+        hash_ok, sal, falhas, bloqueado_ate = row
+        if bloqueado_ate > agora:
+            conn.execute("COMMIT")
+            return "bloqueado", int(bloqueado_ate - agora) + 1
+
+        tentativa = pin if isinstance(pin, str) else ""
+        acertou = pin_valido(tentativa) and hmac.compare_digest(
+            _hash_pin(tentativa, bytes.fromhex(sal)), hash_ok
+        )
+        if acertou:
+            conn.execute("UPDATE pins SET falhas = 0, bloqueado_ate = 0 WHERE user_id = ?", (user_id,))
+            conn.execute("COMMIT")
+            return "ok", 0
+
+        falhas += 1
+        if falhas >= PIN_MAX_FALHAS:
+            conn.execute(
+                "UPDATE pins SET falhas = 0, bloqueado_ate = ? WHERE user_id = ?",
+                (agora + PIN_BLOQUEIO_S, user_id),
+            )
+            conn.execute("COMMIT")
+            return "bloqueado", PIN_BLOQUEIO_S
+        conn.execute("UPDATE pins SET falhas = ? WHERE user_id = ?", (falhas, user_id))
+        conn.execute("COMMIT")
+        return "errado", PIN_MAX_FALHAS - falhas
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()

@@ -508,7 +508,7 @@ def _kbd_wallet() -> InlineKeyboardMarkup:
     ]
     # Botão do Mini App só aparece se o endereço HTTPS estiver configurado
     if WEBAPP_URL:
-        linhas.append([InlineKeyboardButton("📈 Dashboard", web_app=WebAppInfo(url=WEBAPP_URL))])
+        linhas.append([InlineKeyboardButton("📱 Abrir Carteira (app)", web_app=WebAppInfo(url=WEBAPP_URL))])
     linhas.append([InlineKeyboardButton("◀️ Voltar", callback_data="voltar")])
     return InlineKeyboardMarkup(linhas)
 

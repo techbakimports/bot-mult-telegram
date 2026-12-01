@@ -1,8 +1,9 @@
 """
 Handler dos botões inline do menu
 """
-from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
+from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from telegram.ext import ContextTypes
+from config import WEBAPP_URL
 from utils import is_authorized
 from handlers import status
 from tools import fazer_download
@@ -112,6 +113,8 @@ async def show_menu(query):
         [InlineKeyboardButton("Imagem", callback_data="imagem"), InlineKeyboardButton("Converter Img", callback_data="conv_img")],
         [InlineKeyboardButton("🎲 Sorteio", callback_data="sorteio"), InlineKeyboardButton("💰 Carteira", callback_data="carteira")],
     ]
+    if WEBAPP_URL:
+        keyboard.append([InlineKeyboardButton("📱 Carteira (app)", web_app=WebAppInfo(url=WEBAPP_URL))])
     reply_markup = InlineKeyboardMarkup(keyboard)
     try:
         await query.edit_message_text(text="Bot online e funcionando!\n\nEscolha uma opcao:", reply_markup=reply_markup)
