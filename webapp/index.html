@@ -27,10 +27,10 @@
     <p id="pin-msg" class="login-msg"></p>
     <form id="form-pin" class="form pin-form" autocomplete="off" novalidate>
       <label>PIN
-        <input id="pin-campo" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+        <input id="pin-campo" type="text" class="pin-input" inputmode="numeric" autocapitalize="off" spellcheck="false" enterkeyhint="done" maxlength="8" autocomplete="off">
       </label>
       <label id="pin-conf-label" hidden>Repita o PIN
-        <input id="pin-conf" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+        <input id="pin-conf" type="text" class="pin-input" inputmode="numeric" autocapitalize="off" spellcheck="false" enterkeyhint="done" maxlength="8" autocomplete="off">
       </label>
       <p id="pin-erro" class="erro-txt" role="alert" hidden></p>
       <button id="pin-enviar" type="submit" class="primario">Entrar</button>
@@ -151,13 +151,13 @@
         <p id="pin-status" class="sub-texto"></p>
         <form id="form-pin-conta" class="form" autocomplete="off" novalidate>
           <label id="pc-atual-label" hidden>PIN atual
-            <input id="pc-atual" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+            <input id="pc-atual" type="text" class="pin-input" inputmode="numeric" autocapitalize="off" spellcheck="false" enterkeyhint="done" maxlength="8" autocomplete="off">
           </label>
           <label>Novo PIN (4 a 8 números)
-            <input id="pc-novo" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+            <input id="pc-novo" type="text" class="pin-input" inputmode="numeric" autocapitalize="off" spellcheck="false" enterkeyhint="done" maxlength="8" autocomplete="off">
           </label>
           <label>Repita o novo PIN
-            <input id="pc-conf" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+            <input id="pc-conf" type="text" class="pin-input" inputmode="numeric" autocapitalize="off" spellcheck="false" enterkeyhint="done" maxlength="8" autocomplete="off">
           </label>
           <button id="pc-salvar" type="submit" class="primario">Salvar PIN</button>
         </form>

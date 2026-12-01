@@ -190,3 +190,10 @@ input[type="password"]:focus-visible { outline: 2px solid var(--destaque); outli
 /* Na tela de PIN não há cartão atrás: o campo precisa de fundo e borda próprios */
 .pin-form input { background: var(--bg); border: 1px solid var(--suave); }
 .pin-form label { color: var(--suave); }
+
+/* Campo de PIN: texto mascarado por CSS em vez de type="password". Com type="password" o Android
+   aciona o gerenciador de senhas/autopreenchimento, que rouba o foco e esconde o teclado. */
+input.pin-input {
+  -webkit-text-security: disc; text-security: disc;
+  letter-spacing: .2em; font-size: 1.1rem;
+}

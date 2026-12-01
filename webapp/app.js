@@ -190,7 +190,12 @@
   }
 
   function soNumeros(input) {
-    input.addEventListener('input', function () { input.value = input.value.replace(/[^0-9]/g, ''); });
+    // Só mexe no valor quando há algo a remover: reescrever o valor a cada tecla reinicia o teclado
+    // virtual (IME) em alguns aparelhos e faz o teclado sumir no meio da digitação.
+    input.addEventListener('input', function () {
+      var limpo = input.value.replace(/[^0-9]/g, '');
+      if (limpo !== input.value) input.value = limpo;
+    });
   }
   ['pin-campo', 'pin-conf', 'pc-atual', 'pc-novo', 'pc-conf'].forEach(function (id) { soNumeros($(id)); });
 
