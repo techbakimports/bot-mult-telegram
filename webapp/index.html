@@ -269,6 +269,15 @@
   <button type="button" data-aba="agenda">📅<span>Agenda</span></button>
   <button type="button" data-aba="conta">⚙️<span>Conta</span></button>
 </nav>
+<div id="dialogo-rec" class="dialogo" hidden>
+  <div class="dialogo-card" role="dialog" aria-modal="true" aria-labelledby="dialogo-titulo">
+    <h2 id="dialogo-titulo">Marcar como recebido</h2>
+    <p id="dialogo-txt"></p>
+    <button id="rec-soma" type="button" class="primario">Somar ao saldo</button>
+    <button id="rec-nao" type="button" class="secundario">Só marcar como recebido</button>
+    <button id="rec-cancela" type="button" class="secundario">Cancelar</button>
+  </div>
+</div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <script src="/app.js"></script>
 </body>

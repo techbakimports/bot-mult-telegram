@@ -14,6 +14,7 @@ e o botão "Recebido" falam com o bot. Cada usuário só mexe no próprio banco.
 import asyncio
 import calendar
 import logging
+import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta
 
@@ -94,9 +95,16 @@ def _conn(user_id: int):
             vencimento  TEXT    NOT NULL,
             valor       REAL    NOT NULL,
             recebida_em TEXT,
-            avisada_em  TEXT
+            avisada_em  TEXT,
+            somada_saldo INTEGER NOT NULL DEFAULT 0
         )
     """)
+    # Bancos criados antes da escolha "somar ao saldo": acrescenta a coluna sem perder dados
+    if "somada_saldo" not in {r[1] for r in conn.execute("PRAGMA table_info(parcelas)")}:
+        try:
+            conn.execute("ALTER TABLE parcelas ADD COLUMN somada_saldo INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # outra conexão acabou de criar a coluna
     conn.execute("CREATE INDEX IF NOT EXISTS ix_parcelas_divida ON parcelas (divida_id)")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS fixas (
@@ -136,13 +144,16 @@ def listar_dividas(user_id: int, hoje_: date = None) -> dict:
             "SELECT id, pessoa, descricao, valor_parcela, total_parcelas FROM dividas ORDER BY id"
         ).fetchall()
         parcelas = conn.execute(
-            "SELECT id, divida_id, numero, vencimento, valor, recebida_em FROM parcelas ORDER BY divida_id, numero"
+            "SELECT id, divida_id, numero, vencimento, valor, recebida_em, somada_saldo "
+            "FROM parcelas ORDER BY divida_id, numero"
         ).fetchall()
+        saldo = wallet._saldo_atual(conn)
 
     por_divida = {}
-    for pid, did, num, venc, valor, rec in parcelas:
+    for pid, did, num, venc, valor, rec, somada in parcelas:
         por_divida.setdefault(did, []).append(
-            {"id": pid, "numero": num, "vencimento": venc, "valor": round(valor, 2), "recebida": rec is not None}
+            {"id": pid, "numero": num, "vencimento": venc, "valor": round(valor, 2), "recebida": rec is not None,
+             "somada": bool(somada)}
         )
 
     resultado, em_aberto, atrasado = [], 0.0, 0.0
@@ -164,7 +175,7 @@ def listar_dividas(user_id: int, hoje_: date = None) -> dict:
         })
     return {
         "hoje": hoje_iso, "em_aberto": round(em_aberto, 2), "atrasado": round(atrasado, 2),
-        "limite_parcelas": PARCELAS_MAX, "dividas": resultado,
+        "saldo": saldo, "limite_parcelas": PARCELAS_MAX, "dividas": resultado,
     }
 
 
@@ -196,9 +207,15 @@ def criar_divida(user_id: int, pessoa, descricao, valor_parcela, parcelas, prime
     return listar_dividas(user_id, hoje_)
 
 
-def receber_parcela(user_id: int, parcela_id, hoje_: date = None) -> dict:
-    """Marca a parcela como recebida (não mexe no saldo). Devolve dados para a mensagem de confirmação."""
+def receber_parcela(user_id: int, parcela_id, hoje_: date = None, somar_saldo: bool = False) -> dict:
+    """Marca a parcela como recebida. Quem usa escolhe, a cada recebimento, se o valor soma no saldo.
+
+    Devolve dados para a mensagem de confirmação (inclui o saldo atual). O que foi somado fica
+    registrado na parcela, para o "desfazer" poder tirar o mesmo valor do saldo.
+    """
     hoje_ = hoje_ or hoje()
+    if not isinstance(somar_saldo, bool):
+        raise ErroValidacao("Opção de saldo inválida.")
     pid = wallet._inteiro(parcela_id, 1, 2 ** 53, "Parcela")
     with closing(_conn(user_id)) as conn, conn:
         row = conn.execute(
@@ -209,25 +226,36 @@ def receber_parcela(user_id: int, parcela_id, hoje_: date = None) -> dict:
             raise ErroValidacao("Parcela não encontrada.")
         if row[0] is not None:
             raise ErroValidacao("Esta parcela já foi marcada como recebida.")
-        conn.execute("UPDATE parcelas SET recebida_em = ? WHERE id = ?", (hoje_.isoformat(), pid))
-    return {"numero": row[1], "valor": round(row[2], 2), "pessoa": row[3], "total": row[4]}
+        conn.execute(
+            "UPDATE parcelas SET recebida_em = ?, somada_saldo = ? WHERE id = ?",
+            (hoje_.isoformat(), 1 if somar_saldo else 0, pid),
+        )
+        if somar_saldo:
+            conn.execute("UPDATE saldo SET valor = valor + ? WHERE id = 1", (row[2],))
+        saldo = wallet._saldo_atual(conn)
+    return {"numero": row[1], "valor": round(row[2], 2), "pessoa": row[3], "total": row[4],
+            "somada": somar_saldo, "saldo": saldo}
 
 
 def desfazer_parcela(user_id: int, parcela_id, hoje_: date = None) -> dict:
     hoje_ = hoje_ or hoje()
     pid = wallet._inteiro(parcela_id, 1, 2 ** 53, "Parcela")
     with closing(_conn(user_id)) as conn, conn:
-        row = conn.execute("SELECT recebida_em, vencimento FROM parcelas WHERE id = ?", (pid,)).fetchone()
+        row = conn.execute(
+            "SELECT recebida_em, vencimento, valor, somada_saldo FROM parcelas WHERE id = ?", (pid,)
+        ).fetchone()
         if not row:
             raise ErroValidacao("Parcela não encontrada.")
         if row[0] is None:
             raise ErroValidacao("Esta parcela não está marcada como recebida.")
         # Se já venceu, não reenvia aviso de algo que o usuário viu e resolveu
         conn.execute(
-            "UPDATE parcelas SET recebida_em = NULL, "
+            "UPDATE parcelas SET recebida_em = NULL, somada_saldo = 0, "
             "avisada_em = CASE WHEN vencimento <= ? THEN COALESCE(avisada_em, ?) ELSE avisada_em END "
             "WHERE id = ?", (hoje_.isoformat(), hoje_.isoformat(), pid),
         )
+        if row[3]:  # o valor tinha sido somado ao saldo: tira de volta
+            conn.execute("UPDATE saldo SET valor = valor - ? WHERE id = 1", (row[2],))
     return listar_dividas(user_id, hoje_)
 
 
@@ -438,7 +466,10 @@ async def executar(bot, hoje_: date = None) -> dict:
         devidas = res["devidas"]
         entregues = []
         for p in devidas[:AVISOS_INDIVIDUAIS_MAX]:
-            teclado = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Recebido", callback_data=f"rec_{p['id']}")]])
+            teclado = InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ Recebi e somar ao saldo", callback_data=f"rec_{p['id']}_s")],
+                [InlineKeyboardButton("✅ Recebi, sem somar ao saldo", callback_data=f"rec_{p['id']}_n")],
+            ])
             if await _enviar(bot, uid, texto_parcela(p, hoje_), teclado) != "erro":
                 entregues.append(p["id"])
         resto = devidas[AVISOS_INDIVIDUAIS_MAX:]
@@ -491,16 +522,24 @@ async def parar_agenda(application) -> None:
 
 
 async def handle_recebido_callback(update, context) -> None:
-    """Botão "✅ Recebido" do aviso: marca a parcela do PRÓPRIO usuário (o ID vem do Telegram)."""
+    """Botões do aviso: rec_<id>_s (recebi e soma no saldo) e rec_<id>_n (recebi, sem somar).
+
+    Marca a parcela do PRÓPRIO usuário (o ID vem do Telegram). `rec_<id>` sem sufixo é de mensagens
+    antigas e vale como "sem somar".
+    """
     q = update.callback_query
     uid = q.from_user.id
     if not await _bg(acesso.tem_acesso, uid):
         await q.answer("Sem acesso.", show_alert=True)
         return
+    partes = q.data[len("rec_"):].split("_")
+    somar = len(partes) > 1 and partes[1] == "s"
     try:
-        r = await _bg(receber_parcela, uid, int(q.data[len("rec_"):]))
+        r = await _bg(receber_parcela, uid, int(partes[0]), None, somar)
     except ErroValidacao as e:
         await q.answer(str(e), show_alert=True)
         return
     await q.answer("Marcado como recebido!")
-    await q.edit_message_text(f"✅ Recebido: {r['pessoa']} — {_fmt(r['valor'])} (parcela {r['numero']}/{r['total']})")
+    texto = f"✅ Recebido: {r['pessoa']} — {_fmt(r['valor'])} (parcela {r['numero']}/{r['total']})"
+    texto += f"\n💳 Somado ao saldo. Saldo atual: {_fmt(r['saldo'])}" if r["somada"] else "\nSaldo não alterado."
+    await q.edit_message_text(texto)

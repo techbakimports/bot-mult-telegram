@@ -810,8 +810,41 @@
   // ── A receber
   function carregarDividas() { api('GET', '/api/receber').then(desenharDividas).catch(falha); }
 
+  // Diálogo "Somar ao saldo?": resultado true (soma), false (só marca) ou null (cancelou)
+  var dialogoCb = null, focoAntes = null;
+  function abrirDialogoRec(texto, cb) {
+    dialogoCb = cb;
+    focoAntes = document.activeElement;
+    $('dialogo-txt').textContent = texto;
+    $('dialogo-rec').hidden = false;
+    $('rec-soma').focus();
+  }
+  function fecharDialogoRec(resultado) {
+    $('dialogo-rec').hidden = true;
+    var cb = dialogoCb;
+    dialogoCb = null;
+    try { if (focoAntes && focoAntes.focus) focoAntes.focus(); } catch (e) { /* elemento removido */ }
+    if (cb && resultado !== null) cb(resultado);
+  }
+  $('rec-soma').addEventListener('click', function () { fecharDialogoRec(true); });
+  $('rec-nao').addEventListener('click', function () { fecharDialogoRec(false); });
+  $('rec-cancela').addEventListener('click', function () { fecharDialogoRec(null); });
+  $('dialogo-rec').addEventListener('click', function (ev) { if (ev.target === this) fecharDialogoRec(null); });
+  document.addEventListener('keydown', function (ev) {
+    if ($('dialogo-rec').hidden) return;
+    if (ev.key === 'Escape') { fecharDialogoRec(null); return; }
+    if (ev.key === 'Tab') {   // mantém o foco dentro do diálogo
+      var bs = [$('rec-soma'), $('rec-nao'), $('rec-cancela')];
+      var i = bs.indexOf(document.activeElement);
+      var prox = ev.shiftKey ? (i <= 0 ? bs.length - 1 : i - 1) : (i === bs.length - 1 ? 0 : i + 1);
+      ev.preventDefault();
+      bs[prox].focus();
+    }
+  });
+
   function desenharDividas(d) {
     estado.dividas = d;
+    setSaldo(d.saldo);
     $('rc-aberto').textContent = moeda(d.em_aberto);
     $('rc-atrasado').textContent = moeda(d.atrasado);
     $('rc-atrasado').className = d.atrasado > 0 ? 'neg' : '';
@@ -856,17 +889,31 @@
         li.appendChild(h('span', 'dia', p.numero + '/' + dv.total_parcelas));
         var info = h('span', 'info');
         info.appendChild(h('span', 'cat', moeda(p.valor)));
-        info.appendChild(h('span', 'sub', (atrasada ? 'Venceu em ' : 'Vence em ') + dataBr(p.vencimento)));
+        info.appendChild(h('span', 'sub', p.recebida
+          ? (p.somada ? 'Recebida · somada ao saldo' : 'Recebida · saldo não alterado')
+          : (atrasada ? 'Venceu em ' : 'Vence em ') + dataBr(p.vencimento)));
         li.appendChild(info);
         var b = h('button', p.recebida ? 'desfazer' : 'rec', p.recebida ? 'Desfazer' : '✓ Recebi');
         b.type = 'button';
         b.setAttribute('aria-label', (p.recebida ? 'Desfazer recebimento da parcela ' : 'Marcar como recebida a parcela ') + p.numero);
         b.addEventListener('click', function () {
-          enviar(b, api('POST', '/api/receber/parcelas/' + p.id + (p.recebida ? '/desfazer' : '/receber'), {}))
-            .then(function (r) {
+          if (p.recebida) {
+            enviar(b, api('POST', '/api/receber/parcelas/' + p.id + '/desfazer', {})).then(function (r) {
               desenharDividas(r);
-              toast(p.recebida ? 'Recebimento desfeito.' : 'Marcado como recebido.', false);
+              estado.resumoDesatualizado = true;
+              toast(p.somada ? 'Recebimento desfeito e o valor saiu do saldo.' : 'Recebimento desfeito.', false);
             }).catch(falha);
+            return;
+          }
+          // A pessoa escolhe, a cada recebimento, se o valor soma no saldo
+          abrirDialogoRec('Parcela ' + p.numero + '/' + dv.total_parcelas + ' de ' + dv.pessoa + ': ' + moeda(p.valor)
+            + '. Somar esse valor ao seu saldo?', function (somar) {
+            api('POST', '/api/receber/parcelas/' + p.id + '/receber', { somar_saldo: somar }).then(function (r) {
+              desenharDividas(r);
+              estado.resumoDesatualizado = true;
+              toast(somar ? 'Recebido e somado ao saldo: ' + moeda(r.saldo) : 'Marcado como recebido (saldo não alterado).', false);
+            }).catch(falha);
+          });
         });
         li.appendChild(b);
         ul.appendChild(li);

@@ -230,6 +230,19 @@ input.pin-input {
 .lista .desfazer { background: var(--bg2); color: var(--texto); }
 .lista li.paga .info { opacity: .6; text-decoration: line-through; }
 .lista li.pausada .info, .lista li.pausada .val { opacity: .55; }
+
+/* Diálogo "Somar ao saldo?" */
+.dialogo {
+  position: fixed; inset: 0; z-index: 30; display: flex; align-items: flex-end; justify-content: center;
+  background: rgba(0, 0, 0, .55); padding: 16px calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+}
+.dialogo-card {
+  width: 100%; max-width: 520px; background: var(--bg); border-radius: 18px; padding: 18px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.dialogo-card h2 { margin: 0; font-size: 1.05rem; }
+.dialogo-card p { margin: 0 0 4px; color: var(--suave); overflow-wrap: anywhere; }
+.dialogo-card .secundario { background: var(--bg2); }
 .lista li.atrasada .sub { color: var(--ruim); }
 .tabs button { min-width: 0; }
 .tabs button span { font-size: .66rem; }

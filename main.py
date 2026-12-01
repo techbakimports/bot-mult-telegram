@@ -190,7 +190,7 @@ def main():
     
     # Botão "Recebido" do aviso da agenda: vale para qualquer usuário com acesso (age só no próprio banco).
     # Precisa vir ANTES do handler geral, que só atende o administrador.
-    app.add_handler(CallbackQueryHandler(handle_recebido_callback, pattern=r"^rec_[0-9]{1,15}$"))
+    app.add_handler(CallbackQueryHandler(handle_recebido_callback, pattern=r"^rec_[0-9]{1,15}(_[sn])?$"))
 
     # Handler dos botões inline
     app.add_handler(CallbackQueryHandler(button_handler))

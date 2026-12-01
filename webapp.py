@@ -470,7 +470,9 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
 
     @_rota("acesso")
     async def parcela_receber(request, user, st, pin):
-        await _bg(agenda.receber_parcela, user["id"], _id_da_url(request))
+        d = await _corpo(request)
+        somar = d.get("somar_saldo", False)   # a pessoa escolhe a cada recebimento (deve ser true/false)
+        await _bg(agenda.receber_parcela, user["id"], _id_da_url(request), None, somar)
         return _json(await _bg(agenda.listar_dividas, user["id"]))
 
     @_rota("acesso")
