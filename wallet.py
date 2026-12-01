@@ -1,11 +1,13 @@
 """
 Carteira de gastos — um banco SQLite por usuário em gastos/<user_id>.db
 """
+import math
 import os
 import re
 import sqlite3
 import tempfile
-from datetime import datetime
+from contextlib import closing
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from telegram.ext import ContextTypes
@@ -238,6 +240,177 @@ def _lista_clear(user_id: int) -> None:
 
 def _lista_total(items: list) -> float:
     return round(sum(row[4] for row in items), 2)
+
+
+# ─── API do Mini App (escrita) ────────────────────────────────────────────────
+# Funções sem Telegram: validam a entrada, rodam numa única transação, fecham a própria
+# conexão e devolvem dicts. Entrada inválida vira ErroValidacao (mensagem segura em português).
+
+class ErroValidacao(ValueError):
+    """Entrada inválida vinda do Mini App; a mensagem pode ser mostrada ao usuário."""
+
+
+VALOR_MAX = 10_000_000
+LISTA_MAX_ITENS = 200
+
+
+def _valor(v, campo: str = "Valor") -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ErroValidacao(f"{campo} inválido.")
+    if not math.isfinite(v) or v > VALOR_MAX:
+        raise ErroValidacao(f"{campo} inválido ou alto demais.")
+    v = round(float(v), 2)
+    if v <= 0:
+        raise ErroValidacao(f"{campo} deve ser maior que zero.")
+    return v
+
+
+def _texto(v, mensagem_vazio: str, limite: int, obrigatorio: bool = False) -> str:
+    if v is None:
+        v = ""
+    if not isinstance(v, str):
+        raise ErroValidacao("Texto inválido.")
+    v = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", v)).strip()
+    if obrigatorio and not v:
+        raise ErroValidacao(mensagem_vazio)
+    if len(v) > limite:
+        raise ErroValidacao(f"Texto muito longo (máximo {limite} caracteres).")
+    return v
+
+
+def _categoria(v) -> str:
+    if not isinstance(v, str) or v not in CATEGORIAS:
+        raise ErroValidacao("Categoria inválida.")
+    return v
+
+
+def _data(v) -> str:
+    """Data do gasto (AAAA-MM-DD). Vazia = hoje; não aceita antes de 2000 nem depois de amanhã."""
+    if v in (None, ""):
+        return date.today().isoformat()
+    if not isinstance(v, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        raise ErroValidacao("Data inválida.")
+    try:
+        d = date.fromisoformat(v)
+    except ValueError:
+        raise ErroValidacao("Data inválida.")
+    if d < date(2000, 1, 1) or d > date.today() + timedelta(days=1):
+        raise ErroValidacao("Data fora do intervalo permitido.")
+    return d.isoformat()
+
+
+def _inteiro(v, minimo: int, maximo: int, nome: str) -> int:
+    if isinstance(v, bool) or not isinstance(v, int) or not (minimo <= v <= maximo):
+        raise ErroValidacao(f"{nome} inválido(a).")
+    return v
+
+
+def _saldo_atual(conn) -> float:
+    return round(conn.execute("SELECT valor FROM saldo WHERE id = 1").fetchone()[0], 2)
+
+
+def lancar_gasto(user_id: int, categoria, valor, descricao="", data=None) -> dict:
+    cat, val = _categoria(categoria), _valor(valor)
+    desc, dia = _texto(descricao, "", 200), _data(data)
+    with closing(_get_conn(user_id)) as conn, conn:
+        cur = conn.execute(
+            "INSERT INTO gastos (categoria, valor, descricao, data) VALUES (?, ?, ?, ?)",
+            (cat, val, desc, dia),
+        )
+        conn.execute("UPDATE saldo SET valor = valor - ? WHERE id = 1", (val,))
+        return {"id": cur.lastrowid, "saldo": _saldo_atual(conn)}
+
+
+def excluir_gasto(user_id: int, gasto_id) -> dict:
+    gid = _inteiro(gasto_id, 1, 2 ** 53, "Gasto")
+    with closing(_get_conn(user_id)) as conn, conn:
+        row = conn.execute("SELECT valor FROM gastos WHERE id = ?", (gid,)).fetchone()
+        if not row:
+            raise ErroValidacao("Gasto não encontrado.")
+        conn.execute("DELETE FROM gastos WHERE id = ?", (gid,))
+        conn.execute("UPDATE saldo SET valor = valor + ? WHERE id = 1", (row[0],))
+        return {"saldo": _saldo_atual(conn)}
+
+
+def adicionar_saldo(user_id: int, valor) -> dict:
+    val = _valor(valor)
+    with closing(_get_conn(user_id)) as conn, conn:
+        conn.execute("UPDATE saldo SET valor = valor + ? WHERE id = 1", (val,))
+        return {"saldo": _saldo_atual(conn)}
+
+
+def zerar_saldo(user_id: int) -> dict:
+    with closing(_get_conn(user_id)) as conn, conn:
+        conn.execute("UPDATE saldo SET valor = 0 WHERE id = 1")
+        return {"saldo": 0.0}
+
+
+def saldo_obter(user_id: int) -> float:
+    with closing(_get_conn(user_id)) as conn:
+        return _saldo_atual(conn)
+
+
+def lista_obter(user_id: int) -> dict:
+    with closing(_get_conn(user_id)) as conn:
+        rows = conn.execute(
+            "SELECT id, nome, valor_unit, quantidade, subtotal FROM lista_compras ORDER BY id"
+        ).fetchall()
+        saldo = _saldo_atual(conn)
+    itens = [
+        {"id": i, "nome": n, "valor_unit": round(v, 2), "quantidade": q, "subtotal": round(s, 2)}
+        for i, n, v, q, s in rows
+    ]
+    return {"itens": itens, "total": round(sum(x["subtotal"] for x in itens), 2), "saldo": saldo}
+
+
+def lista_adicionar(user_id: int, nome, valor_unit, quantidade=1) -> dict:
+    nome = _texto(nome, "Informe o nome do item.", 80, obrigatorio=True)
+    vu = _valor(valor_unit, "Valor")
+    qtd = _inteiro(quantidade, 1, 999, "Quantidade")
+    with closing(_get_conn(user_id)) as conn, conn:
+        if conn.execute("SELECT COUNT(*) FROM lista_compras").fetchone()[0] >= LISTA_MAX_ITENS:
+            raise ErroValidacao(f"A lista já tem o máximo de {LISTA_MAX_ITENS} itens.")
+        conn.execute(
+            "INSERT INTO lista_compras (nome, valor_unit, quantidade, subtotal) VALUES (?, ?, ?, ?)",
+            (nome, vu, qtd, round(vu * qtd, 2)),
+        )
+    return lista_obter(user_id)
+
+
+def lista_remover(user_id: int, item_id) -> dict:
+    iid = _inteiro(item_id, 1, 2 ** 53, "Item")
+    with closing(_get_conn(user_id)) as conn, conn:
+        if conn.execute("DELETE FROM lista_compras WHERE id = ?", (iid,)).rowcount == 0:
+            raise ErroValidacao("Item não encontrado.")
+    return lista_obter(user_id)
+
+
+def lista_limpar(user_id: int) -> dict:
+    with closing(_get_conn(user_id)) as conn, conn:
+        conn.execute("DELETE FROM lista_compras")
+    return lista_obter(user_id)
+
+
+def lista_finalizar(user_id: int, categoria, abater, salvar) -> dict:
+    """Fecha a compra: opcionalmente abate do saldo e/ou salva no histórico; sempre esvazia a lista."""
+    cat = _categoria(categoria)
+    if not isinstance(abater, bool) or not isinstance(salvar, bool):
+        raise ErroValidacao("Opções inválidas.")
+    with closing(_get_conn(user_id)) as conn, conn:
+        itens = conn.execute("SELECT nome, subtotal FROM lista_compras ORDER BY id").fetchall()
+        if not itens:
+            raise ErroValidacao("A lista está vazia.")
+        total = round(sum(s for _, s in itens), 2)
+        if abater:
+            conn.execute("UPDATE saldo SET valor = valor - ? WHERE id = 1", (total,))
+        if salvar:
+            nomes = ", ".join(n for n, _ in itens)
+            conn.execute(
+                "INSERT INTO gastos (categoria, valor, descricao, data) VALUES (?, ?, ?, ?)",
+                (cat, total, f"Lista: {nomes}"[:200], date.today().isoformat()),
+            )
+        conn.execute("DELETE FROM lista_compras")
+        return {"total": total, "saldo": _saldo_atual(conn), "abatido": abater, "salvo": salvar}
 
 
 # ─── OCR ─────────────────────────────────────────────────────────────────────

@@ -9,51 +9,151 @@
 </head>
 <body>
 <main>
-  <header class="mes">
-    <button id="prev" type="button" aria-label="Mês anterior">‹</button>
-    <h1 id="mes-nome">Carteira</h1>
-    <button id="next" type="button" aria-label="Próximo mês">›</button>
-  </header>
-
   <p id="aviso" class="aviso" hidden></p>
 
-  <section id="conteudo" hidden>
-    <div class="cards">
-      <div class="card">
-        <span class="rotulo">Saldo atual</span>
-        <strong id="saldo">—</strong>
-      </div>
-      <div class="card">
-        <span class="rotulo">Gasto no mês</span>
-        <strong id="gasto">—</strong>
-        <span id="delta" class="delta"></span>
-      </div>
-    </div>
-
-    <section class="bloco">
-      <h2>Por categoria</h2>
-      <div id="categorias" class="categorias"></div>
-    </section>
-
-    <section class="bloco">
-      <h2>Gastos por dia</h2>
-      <div id="grafico-dias" class="grafico"></div>
-      <p id="leitura-dias" class="leitura">Toque numa barra para ver o valor.</p>
-    </section>
-
-    <section class="bloco">
-      <h2>Últimos 6 meses</h2>
-      <div id="grafico-meses" class="grafico"></div>
-      <p id="leitura-meses" class="leitura">Toque numa barra para ver o valor.</p>
-    </section>
-
-    <section class="bloco">
-      <h2>Lançamentos <span id="qtd" class="qtd"></span></h2>
-      <ul id="lista" class="lista"></ul>
-      <button id="mais" type="button" class="mais" hidden></button>
-    </section>
+  <!-- Login: quando a conta ainda não tem acesso -->
+  <section id="tela-login" class="login" hidden>
+    <div class="login-icone" aria-hidden="true">💰</div>
+    <h1>Carteira</h1>
+    <p id="login-quem" class="login-quem"></p>
+    <p id="login-msg" class="login-msg"></p>
+    <button id="pedir-acesso" type="button" class="primario" hidden>Pedir acesso</button>
   </section>
+
+  <div id="app" hidden>
+    <!-- Resumo -->
+    <section id="aba-resumo" class="aba">
+      <header class="mes">
+        <button id="prev" type="button" aria-label="Mês anterior">‹</button>
+        <h1 id="mes-nome">Resumo</h1>
+        <button id="next" type="button" aria-label="Próximo mês">›</button>
+      </header>
+      <p id="aviso-resumo" class="aviso" hidden></p>
+      <div id="conteudo" hidden>
+        <div class="cards">
+          <div class="card"><span class="rotulo">Saldo atual</span><strong id="saldo">—</strong></div>
+          <div class="card">
+            <span class="rotulo">Gasto no mês</span><strong id="gasto">—</strong>
+            <span id="delta" class="delta"></span>
+          </div>
+        </div>
+        <section class="bloco"><h2>Por categoria</h2><div id="categorias" class="categorias"></div></section>
+        <section class="bloco">
+          <h2>Gastos por dia</h2>
+          <div id="grafico-dias" class="grafico"></div>
+          <p id="leitura-dias" class="leitura"></p>
+        </section>
+        <section class="bloco">
+          <h2>Últimos 6 meses</h2>
+          <div id="grafico-meses" class="grafico"></div>
+          <p id="leitura-meses" class="leitura"></p>
+        </section>
+        <section class="bloco">
+          <h2>Lançamentos <span id="qtd" class="qtd"></span></h2>
+          <ul id="lista" class="lista"></ul>
+          <button id="mais" type="button" class="secundario" hidden></button>
+        </section>
+      </div>
+    </section>
+
+    <!-- Lançar gasto -->
+    <section id="aba-lancar" class="aba" hidden>
+      <h1 class="titulo">Lançar gasto</h1>
+      <form id="form-gasto" class="bloco form" autocomplete="off" novalidate>
+        <fieldset>
+          <legend>Categoria</legend>
+          <div id="chips-gasto" class="chips" role="radiogroup" aria-label="Categoria"></div>
+        </fieldset>
+        <label>Valor
+          <input id="gasto-valor" type="text" inputmode="decimal" placeholder="0,00" maxlength="14" required>
+        </label>
+        <label><span>Descrição <span class="opcional">(opcional)</span></span>
+          <input id="gasto-desc" type="text" maxlength="200" placeholder="Ex.: mercado">
+        </label>
+        <label>Data
+          <input id="gasto-data" type="date" min="2000-01-01">
+        </label>
+        <button type="submit" class="primario">Lançar gasto</button>
+      </form>
+    </section>
+
+    <!-- Lista de compras -->
+    <section id="aba-lista" class="aba" hidden>
+      <h1 class="titulo">Lista de compras</h1>
+      <form id="form-item" class="bloco form linha" autocomplete="off" novalidate>
+        <label class="grande">Item
+          <input id="item-nome" type="text" maxlength="80" placeholder="Ex.: feijão" required>
+        </label>
+        <label>Valor
+          <input id="item-valor" type="text" inputmode="decimal" placeholder="0,00" maxlength="14" required>
+        </label>
+        <label class="pequeno">Qtd
+          <input id="item-qtd" type="number" inputmode="numeric" min="1" max="999" value="1">
+        </label>
+        <button type="submit" class="primario">Adicionar</button>
+      </form>
+      <section class="bloco">
+        <ul id="itens" class="lista"></ul>
+        <p id="itens-total" class="total"></p>
+      </section>
+      <div id="acoes-lista" class="acoes" hidden>
+        <button id="btn-finalizar" type="button" class="primario">Finalizar compra</button>
+        <button id="btn-limpar" type="button" class="secundario">Limpar lista</button>
+      </div>
+      <form id="form-finalizar" class="bloco form" hidden>
+        <h2>Finalizar compra</h2>
+        <fieldset>
+          <legend>Categoria do gasto</legend>
+          <div id="chips-final" class="chips" role="radiogroup" aria-label="Categoria"></div>
+        </fieldset>
+        <label class="check"><input id="fin-abater" type="checkbox" checked> Abater do saldo</label>
+        <label class="check"><input id="fin-salvar" type="checkbox" checked> Salvar no histórico de gastos</label>
+        <div class="acoes">
+          <button type="submit" class="primario">Confirmar</button>
+          <button id="fin-cancelar" type="button" class="secundario">Voltar</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Conta -->
+    <section id="aba-conta" class="aba" hidden>
+      <h1 class="titulo">Conta</h1>
+      <section class="bloco">
+        <span class="rotulo">Saldo atual</span>
+        <strong id="conta-saldo" class="grande-valor">—</strong>
+        <form id="form-saldo" class="form linha" autocomplete="off" novalidate>
+          <label class="grande">Adicionar ao saldo
+            <input id="saldo-valor" type="text" inputmode="decimal" placeholder="0,00" maxlength="14">
+          </label>
+          <button type="submit" class="primario">Adicionar</button>
+        </form>
+        <button id="btn-zerar" type="button" class="perigo">Zerar saldo</button>
+      </section>
+      <section id="bloco-admin" class="bloco" hidden>
+        <h2>Usuários com acesso</h2>
+        <ul id="usuarios" class="lista"></ul>
+        <form id="form-usuario" class="form linha" autocomplete="off" novalidate>
+          <label class="grande">Liberar por ID do Telegram
+            <input id="usuario-id" type="text" inputmode="numeric" placeholder="123456789" maxlength="16">
+          </label>
+          <label class="grande"><span>Nome <span class="opcional">(opcional)</span></span>
+            <input id="usuario-nome" type="text" maxlength="60">
+          </label>
+          <button type="submit" class="primario">Liberar</button>
+        </form>
+      </section>
+      <p id="conta-quem" class="rodape"></p>
+    </section>
+  </div>
 </main>
+
+<nav id="tabs" class="tabs" hidden aria-label="Seções">
+  <button type="button" data-aba="resumo" class="ativa">📊<span>Resumo</span></button>
+  <button type="button" data-aba="lancar">➕<span>Lançar</span></button>
+  <button type="button" data-aba="lista">🛒<span>Lista</span></button>
+  <button type="button" data-aba="conta">⚙️<span>Conta</span></button>
+</nav>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <script src="/app.js"></script>
 </body>
 </html>

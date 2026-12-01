@@ -1,13 +1,15 @@
 """
-Mini App do Telegram — dashboard da carteira.
+Mini App do Telegram — carteira de gastos, lista de compras e controle de acesso.
 
 Servidor aiohttp que roda DENTRO do processo do bot (sem serviço extra) e escuta só em
-127.0.0.1; o Caddy publica o HTTPS na frente. Os gráficos são desenhados no celular, o
-servidor só devolve JSON com os números da carteira (somente leitura).
+127.0.0.1; o Caddy publica o HTTPS na frente. A tela roda no celular; o servidor só valida
+a identidade, aplica as regras e acessa o SQLite de cada usuário.
 
-Segurança: toda chamada à API precisa do `initData` assinado pelo Telegram (HMAC com o
-token do bot). O ID do usuário vem SEMPRE desse dado validado — nunca da URL — e só o
-AUTHORIZED_ID tem acesso.
+Identidade e segurança:
+- Toda chamada à API leva o `initData` assinado pelo Telegram (HMAC com o token do bot).
+- O ID do usuário vem SEMPRE desse dado validado — nunca de URL ou corpo da requisição —
+  e cada usuário só enxerga o próprio banco (`gastos/<user_id>.db`).
+- Quem pode entrar é decidido por `acesso.py` (administrador + usuários liberados por ele).
 """
 import asyncio
 import hashlib
@@ -20,14 +22,17 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from aiohttp import web
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
+import acesso
 import wallet
-from config import AUTHORIZED_ID, TOKEN, WEBAPP_HOST, WEBAPP_PORT, WEBAPP_URL
+from config import TOKEN, WEBAPP_HOST, WEBAPP_PORT, WEBAPP_URL
 
 logger = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).parent / "webapp"
 INIT_DATA_MAX_AGE = 3600  # segundos; initData mais velho que isso é recusado
+CORPO_MAX_BYTES = 16 * 1024
 
 # Só estes arquivos são servidos (nada de listar diretório ou ler caminho arbitrário)
 _ARQUIVOS = {
@@ -53,6 +58,8 @@ _HEADERS_SEGURANCA = {
     "Cache-Control": "no-store",
 }
 
+
+# ─── Validação do initData ────────────────────────────────────────────────────
 
 def validate_init_data(init_data: str, token: str, max_age: int = INIT_DATA_MAX_AGE, now: float = None):
     """Valida o `initData` do Telegram WebApp e devolve o dict do usuário, ou None se inválido.
@@ -89,57 +96,281 @@ def validate_init_data(init_data: str, token: str, max_age: int = INIT_DATA_MAX_
         user = json.loads(campos.get("user", ""))
     except (ValueError, TypeError):
         return None
-    if not isinstance(user, dict) or not isinstance(user.get("id"), int):
+    if not isinstance(user, dict) or not acesso.id_valido(user.get("id")):
         return None
     return user
 
 
 def _autenticar_telegram(request: web.Request):
-    """Autenticação de produção: initData assinado + usuário autorizado."""
-    user = validate_init_data(request.headers.get("X-Telegram-Init-Data", ""), TOKEN)
-    if user is None or user["id"] != AUTHORIZED_ID:
-        return None
-    return user
+    """Autenticação de produção: só initData assinado. (Quem pode entrar é decidido depois.)"""
+    return validate_init_data(request.headers.get("X-Telegram-Init-Data", ""), TOKEN)
 
+
+# ─── Utilidades de resposta ───────────────────────────────────────────────────
 
 def _json(dados: dict, status: int = 200) -> web.Response:
     return web.json_response(dados, status=status, headers=_HEADERS_SEGURANCA)
 
 
-def build_app(authenticate=_autenticar_telegram) -> web.Application:
-    """Monta a aplicação. `authenticate(request)` devolve o dict do usuário ou None."""
+def _erro(codigo: str, mensagem: str, status: int) -> web.Response:
+    return _json({"erro": codigo, "mensagem": mensagem}, status)
+
+
+_tarefas = set()  # referências fortes: evita que tarefas em segundo plano sejam coletadas no meio
+
+
+def _disparar(coro) -> None:
+    tarefa = asyncio.ensure_future(coro)
+    _tarefas.add(tarefa)
+    tarefa.add_done_callback(_tarefas.discard)
+
+
+class _Requisicao(Exception):
+    """Requisição malformada (corpo/parâmetros)."""
+
+
+async def _bg(fn, *args):
+    """SQLite é síncrono: roda fora do event loop para não travar o bot."""
+    return await asyncio.get_running_loop().run_in_executor(None, fn, *args)
+
+
+async def _corpo(request: web.Request) -> dict:
+    try:
+        dados = await request.json()
+    except web.HTTPException:
+        raise  # ex.: 413 quando o corpo passa do limite
+    except Exception:
+        raise _Requisicao("JSON inválido.")
+    if not isinstance(dados, dict):
+        raise _Requisicao("Corpo inválido.")
+    return dados
+
+
+def _id_da_url(request: web.Request, nome: str = "id") -> int:
+    try:
+        return int(request.match_info[nome])
+    except (KeyError, ValueError):
+        raise _Requisicao("Identificador inválido.")
+
+
+def _nome_exibicao(user: dict) -> str:
+    nome = f"{user.get('first_name', '')} {user.get('last_name', '')}".strip()
+    return acesso.limpar_nome(nome or user.get("username") or "")
+
+
+def _rota(exige: str):
+    """Decorador: autentica e confere o nível de acesso.
+
+    exige: 'validado' (qualquer conta Telegram válida), 'acesso' (admin/ativo) ou 'admin'.
+    O handler recebe (request, user, status_acesso).
+    """
+    def deco(fn):
+        async def wrapper(request: web.Request) -> web.Response:
+            user = request.app["authenticate"](request)
+            if user is None:
+                return _erro("nao_autorizado", "Abra o Mini App pelo botão dentro do Telegram.", 401)
+            st = await _bg(acesso.status, user["id"])
+            if exige == "acesso" and st not in ("admin", "ativo"):
+                return _erro("sem_acesso", "Você não tem acesso à carteira.", 403)
+            if exige == "admin" and st != "admin":
+                return _erro("sem_acesso", "Apenas o administrador pode fazer isso.", 403)
+            try:
+                return await fn(request, user, st)
+            except wallet.ErroValidacao as e:
+                return _erro("invalido", str(e), 400)
+            except _Requisicao as e:
+                return _erro("requisicao_invalida", str(e), 400)
+        return wrapper
+    return deco
+
+
+# ─── Mensagens pelo bot (convite ao admin / aviso de liberação) ───────────────
+
+def _teclado_abrir() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton("💰 Abrir Carteira", web_app=WebAppInfo(url=WEBAPP_URL))]])
+
+
+async def notificar_pedido(bot, user_id: int, nome: str) -> None:
+    """Avisa o administrador, com botões para aprovar ou recusar. Nunca levanta exceção."""
+    if bot is None:
+        return
+    try:
+        teclado = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ Aprovar", callback_data=f"acesso_ok_{user_id}"),
+            InlineKeyboardButton("🚫 Recusar", callback_data=f"acesso_no_{user_id}"),
+        ]])
+        await bot.send_message(
+            acesso.ADMIN_ID,
+            f"👤 {nome or 'Alguém'} (ID {user_id}) pediu acesso à Carteira.",
+            reply_markup=teclado,
+        )
+    except Exception:
+        logger.exception("Não foi possível avisar o administrador sobre o pedido de acesso")
+
+
+async def notificar_liberado(bot, user_id: int) -> None:
+    """Avisa o usuário que foi liberado (só funciona se ele já conversou com o bot)."""
+    if bot is None or not WEBAPP_URL:
+        return
+    try:
+        await bot.send_message(user_id, "✅ Seu acesso à Carteira foi liberado!", reply_markup=_teclado_abrir())
+    except Exception:
+        logger.info("Não foi possível avisar o usuário %s da liberação (talvez nunca iniciou o bot)", user_id)
+
+
+# ─── Aplicação ────────────────────────────────────────────────────────────────
+
+def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
+    """Monta a aplicação. `authenticate(request)` devolve o dict do usuário Telegram ou None."""
 
     async def servir_arquivo(request: web.Request) -> web.Response:
         nome, tipo = _ARQUIVOS[request.path]
-        corpo = await asyncio.get_running_loop().run_in_executor(
-            None, (WEB_DIR / nome).read_bytes
-        )
+        corpo = await _bg((WEB_DIR / nome).read_bytes)
         return web.Response(body=corpo, headers={**_HEADERS_SEGURANCA, "Content-Type": tipo})
 
-    async def dashboard(request: web.Request) -> web.Response:
-        user = authenticate(request)
-        if user is None:
-            return _json({"erro": "nao_autorizado"}, 401)
+    # ── Sessão / login ──────────────────────────────────────────────────────
 
+    @_rota("validado")
+    async def me(request, user, st):
+        resposta = {
+            "status": st,
+            "id": user["id"],
+            "nome": _nome_exibicao(user),
+            "admin": st == "admin",
+        }
+        if st in ("admin", "ativo"):
+            resposta["categorias"] = [{"chave": k, "rotulo": v} for k, v in wallet.CATEGORIAS.items()]
+            resposta["saldo"] = await _bg(wallet.saldo_obter, user["id"])
+        return _json(resposta)
+
+    @_rota("validado")
+    async def pedir_acesso(request, user, st):
+        nome = _nome_exibicao(user)
+        resultado = await _bg(acesso.pedir_acesso, user["id"], nome)
+        if resultado == "criado":
+            _disparar(notificar_pedido(request.app["bot"], user["id"], nome))
+        return _json({"resultado": resultado, "status": await _bg(acesso.status, user["id"])})
+
+    # ── Carteira ────────────────────────────────────────────────────────────
+
+    @_rota("acesso")
+    async def dashboard(request, user, st):
         agora = datetime.now()
         try:
             mes = int(request.query.get("mes", agora.month))
             ano = int(request.query.get("ano", agora.year))
         except ValueError:
-            return _json({"erro": "parametros_invalidos"}, 400)
+            raise _Requisicao("Parâmetros inválidos.")
         if not (1 <= mes <= 12 and 2000 <= ano <= 2100):
-            return _json({"erro": "parametros_invalidos"}, 400)
+            raise _Requisicao("Parâmetros inválidos.")
+        return _json(await _bg(wallet.dashboard_data, user["id"], mes, ano))
 
-        # SQLite é síncrono: roda fora do event loop para não travar o bot
-        dados = await asyncio.get_running_loop().run_in_executor(
-            None, wallet.dashboard_data, user["id"], mes, ano
-        )
-        return _json(dados)
+    @_rota("acesso")
+    async def lancar(request, user, st):
+        d = await _corpo(request)
+        return _json(await _bg(
+            wallet.lancar_gasto, user["id"], d.get("categoria"), d.get("valor"),
+            d.get("descricao", ""), d.get("data"),
+        ), 201)
 
-    app = web.Application()
+    @_rota("acesso")
+    async def excluir_gasto(request, user, st):
+        return _json(await _bg(wallet.excluir_gasto, user["id"], _id_da_url(request)))
+
+    @_rota("acesso")
+    async def saldo_adicionar(request, user, st):
+        d = await _corpo(request)
+        return _json(await _bg(wallet.adicionar_saldo, user["id"], d.get("valor")))
+
+    @_rota("acesso")
+    async def saldo_zerar(request, user, st):
+        d = await _corpo(request)
+        if d.get("confirmar") is not True:
+            raise _Requisicao("Confirmação obrigatória.")
+        return _json(await _bg(wallet.zerar_saldo, user["id"]))
+
+    # ── Lista de compras ────────────────────────────────────────────────────
+
+    @_rota("acesso")
+    async def lista_obter(request, user, st):
+        return _json(await _bg(wallet.lista_obter, user["id"]))
+
+    @_rota("acesso")
+    async def lista_adicionar(request, user, st):
+        d = await _corpo(request)
+        return _json(await _bg(
+            wallet.lista_adicionar, user["id"], d.get("nome"), d.get("valor_unit"), d.get("quantidade", 1)
+        ), 201)
+
+    @_rota("acesso")
+    async def lista_remover(request, user, st):
+        return _json(await _bg(wallet.lista_remover, user["id"], _id_da_url(request)))
+
+    @_rota("acesso")
+    async def lista_limpar(request, user, st):
+        return _json(await _bg(wallet.lista_limpar, user["id"]))
+
+    @_rota("acesso")
+    async def lista_finalizar(request, user, st):
+        d = await _corpo(request)
+        return _json(await _bg(
+            wallet.lista_finalizar, user["id"], d.get("categoria"), d.get("abater"), d.get("salvar")
+        ))
+
+    # ── Administração de usuários ───────────────────────────────────────────
+
+    @_rota("admin")
+    async def usuarios_listar(request, user, st):
+        return _json({"usuarios": await _bg(acesso.listar)})
+
+    @_rota("admin")
+    async def usuarios_adicionar(request, user, st):
+        d = await _corpo(request)
+        uid = d.get("id")
+        if not acesso.id_valido(uid) or uid == acesso.ADMIN_ID:
+            raise _Requisicao("ID de usuário inválido.")
+        await _bg(acesso.definir, uid, "ativo", d.get("nome"))
+        _disparar(notificar_liberado(request.app["bot"], uid))
+        return _json({"usuarios": await _bg(acesso.listar)}, 201)
+
+    @_rota("admin")
+    async def usuarios_acao(request, user, st):
+        uid, acao = _id_da_url(request), request.match_info["acao"]
+        if not acesso.id_valido(uid) or uid == acesso.ADMIN_ID:
+            raise _Requisicao("ID de usuário inválido.")
+        if acao == "aprovar":
+            await _bg(acesso.definir, uid, "ativo")
+            _disparar(notificar_liberado(request.app["bot"], uid))
+        elif acao == "recusar":
+            await _bg(acesso.definir, uid, "negado")
+        elif acao == "remover":
+            await _bg(acesso.remover, uid)
+        else:
+            raise _Requisicao("Ação inválida.")
+        return _json({"usuarios": await _bg(acesso.listar)})
+
+    app = web.Application(client_max_size=CORPO_MAX_BYTES)
+    app["authenticate"] = authenticate
+    app["bot"] = bot
+
     for caminho in _ARQUIVOS:
         app.router.add_get(caminho, servir_arquivo)
-    app.router.add_get("/api/dashboard", dashboard)
+    r = app.router
+    r.add_get("/api/me", me)
+    r.add_post("/api/acesso/pedir", pedir_acesso)
+    r.add_get("/api/dashboard", dashboard)
+    r.add_post("/api/gastos", lancar)
+    r.add_delete("/api/gastos/{id}", excluir_gasto)
+    r.add_post("/api/saldo/adicionar", saldo_adicionar)
+    r.add_post("/api/saldo/zerar", saldo_zerar)
+    r.add_get("/api/lista", lista_obter)
+    r.add_post("/api/lista", lista_adicionar)
+    r.add_delete("/api/lista/{id}", lista_remover)
+    r.add_post("/api/lista/limpar", lista_limpar)
+    r.add_post("/api/lista/finalizar", lista_finalizar)
+    r.add_get("/api/admin/usuarios", usuarios_listar)
+    r.add_post("/api/admin/usuarios", usuarios_adicionar)
+    r.add_post("/api/admin/usuarios/{id}/{acao}", usuarios_acao)
     return app
 
 
@@ -150,7 +381,7 @@ async def start_webapp(application) -> None:
     if not WEBAPP_URL:
         return
     try:
-        runner = web.AppRunner(build_app(), access_log=None)
+        runner = web.AppRunner(build_app(bot=application.bot), access_log=None)
         await runner.setup()
         await web.TCPSite(runner, WEBAPP_HOST, WEBAPP_PORT).start()
         application.bot_data["webapp_runner"] = runner

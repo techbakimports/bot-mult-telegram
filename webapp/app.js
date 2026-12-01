@@ -14,13 +14,17 @@
   var COR_PADRAO = '#64748b';
   var MOEDA = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
   var LIMITE_LISTA = 30;
+  var SELOS = { pendente: 'Pendente', ativo: 'Ativo', negado: 'Recusado' };
 
   var hoje = new Date();
-  var estado = { mes: hoje.getMonth() + 1, ano: hoje.getFullYear(), todos: false, dados: null, req: 0 };
+  var estado = {
+    mes: hoje.getMonth() + 1, ano: hoje.getFullYear(), todos: false, dados: null, req: 0,
+    me: null, categorias: [], catGasto: null, catFinal: null, aba: 'resumo', resumoDesatualizado: true
+  };
 
   function $(id) { return document.getElementById(id); }
 
-  // Todo texto vindo do servidor entra via textContent (descrições são digitadas pelo usuário).
+  // Todo texto vindo do servidor entra via textContent (descrições e nomes são digitados por usuários).
   function h(tag, classe, texto) {
     var e = document.createElement(tag);
     if (classe) e.className = classe;
@@ -34,7 +38,80 @@
   }
   function limpar(e) { while (e.firstChild) e.removeChild(e.firstChild); }
   function cor(chave) { return CORES[chave] || COR_PADRAO; }
+  function moeda(v) { return MOEDA.format(v); }
 
+  // ── Comunicação com o servidor ─────────────────────────────────────────────
+  function api(metodo, caminho, corpo) {
+    var opcoes = {
+      method: metodo, cache: 'no-store',
+      headers: { 'X-Telegram-Init-Data': tg ? tg.initData : '' }
+    };
+    if (corpo !== undefined) {
+      opcoes.headers['Content-Type'] = 'application/json';
+      opcoes.body = JSON.stringify(corpo);
+    }
+    return fetch(caminho, opcoes).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) {
+          var e = new Error(j.mensagem || 'Não foi possível concluir. Tente novamente.');
+          e.status = r.status; e.codigo = j.erro;
+          throw e;
+        }
+        return j;
+      });
+    });
+  }
+
+  var timerToast = null;
+  function toast(texto, erro) {
+    var t = $('toast');
+    t.textContent = texto;
+    t.className = 'toast' + (erro ? ' erro' : '');
+    t.hidden = false;
+    clearTimeout(timerToast);
+    timerToast = setTimeout(function () { t.hidden = true; }, 3800);
+    try {
+      if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(erro ? 'error' : 'success');
+    } catch (e) { /* sem vibração */ }
+  }
+
+  function confirmar(mensagem, ok) {
+    if (tg && tg.showConfirm && tg.isVersionAtLeast && tg.isVersionAtLeast('6.2')) {
+      tg.showConfirm(mensagem, function (sim) { if (sim) ok(); });
+    } else if (window.confirm(mensagem)) {
+      ok();
+    }
+  }
+
+  // Desabilita o botão durante a chamada (evita lançamento duplicado por toque duplo).
+  function enviar(botao, promessa) {
+    if (botao) botao.disabled = true;
+    return promessa.then(function (r) { if (botao) botao.disabled = false; return r; },
+      function (e) { if (botao) botao.disabled = false; throw e; });
+  }
+  function falha(e) { toast(e.message || 'Algo deu errado.', true); }
+
+  // Aceita "29,90", "29.90", "1.299,90", "R$ 8,5". Devolve número ou null.
+  function parseValor(txt) {
+    var t = String(txt || '').replace(/R\$/i, '').replace(/\s/g, '');
+    if (!t) return null;
+    if (t.indexOf(',') >= 0) t = t.replace(/\./g, '').replace(',', '.');
+    else if ((t.match(/\./g) || []).length > 1) t = t.replace(/\./g, '');
+    if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+    var v = parseFloat(t);
+    return (isFinite(v) && v > 0) ? v : null;
+  }
+
+  function marcarInvalido(input, invalido) {
+    if (invalido) input.setAttribute('aria-invalid', 'true'); else input.removeAttribute('aria-invalid');
+  }
+
+  function dataLocal(d) {
+    var m = d.getMonth() + 1, dia = d.getDate();
+    return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (dia < 10 ? '0' : '') + dia;
+  }
+
+  // ── Sessão / login ─────────────────────────────────────────────────────────
   function aviso(texto, erro) {
     var a = $('aviso');
     a.textContent = texto;
@@ -42,39 +119,141 @@
     a.hidden = !texto;
   }
 
-  // ── Carregamento ─────────────────────────────────────────────────────────
-  function carregar() {
-    var id = ++estado.req;
+  function iniciar() {
+    $('tela-login').hidden = true;
     aviso('Carregando…', false);
+    api('GET', '/api/me').then(function (me) {
+      aviso('', false);
+      estado.me = me;
+      if (me.status === 'admin' || me.status === 'ativo') entrar(me); else mostrarLogin(me);
+    }).catch(function (e) {
+      aviso(e.status === 401
+        ? 'Acesso negado. Abra a Carteira pelo botão dentro do Telegram.'
+        : 'Não foi possível conectar. Tente novamente.', true);
+    });
+  }
+
+  function mostrarLogin(me) {
+    $('app').hidden = true;
+    $('tabs').hidden = true;
+    $('tela-login').hidden = false;
+    $('login-quem').textContent = (me.nome ? me.nome + ' · ' : '') + 'ID ' + me.id;
+    var msg = $('login-msg'), botao = $('pedir-acesso');
+    botao.hidden = false;
+    botao.disabled = false;
+    if (me.status === 'pendente') {
+      msg.textContent = 'Pedido enviado. Aguarde o administrador liberar o seu acesso.';
+      botao.textContent = 'Verificar novamente';
+      botao.dataset.acao = 'verificar';
+    } else if (me.status === 'negado') {
+      msg.textContent = 'Seu pedido de acesso não foi aprovado.';
+      botao.hidden = true;
+    } else {
+      msg.textContent = 'Esta carteira tem acesso restrito. Peça acesso ao administrador.';
+      botao.textContent = 'Pedir acesso';
+      botao.dataset.acao = 'pedir';
+    }
+  }
+
+  $('pedir-acesso').addEventListener('click', function () {
+    var botao = this;
+    if (botao.dataset.acao === 'verificar') { iniciar(); return; }
+    enviar(botao, api('POST', '/api/acesso/pedir', {})).then(function (r) {
+      if (r.resultado === 'limite') toast('Há pedidos demais no momento. Tente mais tarde.', true);
+      else toast('Pedido enviado ao administrador.', false);
+      iniciar();
+    }).catch(falha);
+  });
+
+  function entrar(me) {
+    estado.categorias = me.categorias || [];
+    construirChips('chips-gasto', 'catGasto');
+    construirChips('chips-final', 'catFinal');
+    $('bloco-admin').hidden = !me.admin;
+    $('conta-quem').textContent = (me.nome ? me.nome + ' · ' : '') + 'ID ' + me.id + (me.admin ? ' · administrador' : '');
+    $('gasto-data').value = dataLocal(new Date());
+    $('gasto-data').max = dataLocal(new Date());
+    setSaldo(me.saldo);
+    $('app').hidden = false;
+    $('tabs').hidden = false;
+    mudarAba('resumo');
+  }
+
+  function setSaldo(v) {
+    if (typeof v !== 'number') return;
+    estado.saldo = v;
+    $('saldo').textContent = moeda(v);
+    $('conta-saldo').textContent = moeda(v);
+  }
+
+  // ── Abas ───────────────────────────────────────────────────────────────────
+  function mudarAba(nome) {
+    estado.aba = nome;
+    ['resumo', 'lancar', 'lista', 'conta'].forEach(function (a) { $('aba-' + a).hidden = (a !== nome); });
+    var botoes = document.querySelectorAll('#tabs button');
+    for (var i = 0; i < botoes.length; i++) {
+      botoes[i].classList.toggle('ativa', botoes[i].dataset.aba === nome);
+      if (botoes[i].dataset.aba === nome) botoes[i].setAttribute('aria-current', 'page');
+      else botoes[i].removeAttribute('aria-current');
+    }
+    window.scrollTo(0, 0);
+    if (nome === 'resumo' && estado.resumoDesatualizado) carregarResumo();
+    if (nome === 'lista') carregarLista();
+    if (nome === 'conta') carregarConta();
+  }
+
+  document.querySelectorAll('#tabs button').forEach(function (b) {
+    b.addEventListener('click', function () { mudarAba(b.dataset.aba); });
+  });
+
+  // ── Chips de categoria (grupo de rádio) ────────────────────────────────────
+  function construirChips(idBox, chaveEstado) {
+    var box = $(idBox);
+    limpar(box);
+    estado[chaveEstado] = null;
+    estado.categorias.forEach(function (c) {
+      var b = h('button', '', c.rotulo);
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', 'false');
+      b.addEventListener('click', function () {
+        estado[chaveEstado] = c.chave;
+        var todos = box.querySelectorAll('button');
+        for (var i = 0; i < todos.length; i++) todos[i].setAttribute('aria-checked', todos[i] === b ? 'true' : 'false');
+      });
+      box.appendChild(b);
+    });
+  }
+
+  // ── Resumo (dashboard) ─────────────────────────────────────────────────────
+  function avisoResumo(texto, erro) {
+    var a = $('aviso-resumo');
+    a.textContent = texto;
+    a.className = 'aviso' + (erro ? ' erro' : '');
+    a.hidden = !texto;
+  }
+
+  function carregarResumo() {
+    var id = ++estado.req;
+    avisoResumo('Carregando…', false);
     $('conteudo').hidden = true;
     atualizarNavegacao();
-
-    var url = '/api/dashboard?mes=' + estado.mes + '&ano=' + estado.ano;
-    fetch(url, {
-      cache: 'no-store',
-      headers: { 'X-Telegram-Init-Data': tg ? tg.initData : '' }
-    }).then(function (r) {
-      if (r.status === 401) throw new Error('auth');
-      if (!r.ok) throw new Error('http');
-      return r.json();
-    }).then(function (dados) {
+    api('GET', '/api/dashboard?mes=' + estado.mes + '&ano=' + estado.ano).then(function (dados) {
       if (id !== estado.req) return; // resposta de uma navegação antiga
       estado.dados = dados;
-      aviso('', false);
+      estado.resumoDesatualizado = false;
+      avisoResumo('', false);
       $('conteudo').hidden = false;
       desenhar(dados);
     }).catch(function (e) {
       if (id !== estado.req) return;
-      aviso(e.message === 'auth'
-        ? 'Acesso negado. Abra o dashboard pelo botão “📈 Dashboard” dentro do Telegram.'
-        : 'Não foi possível carregar os dados. Tente novamente.', true);
+      avisoResumo(e.message || 'Não foi possível carregar os dados.', true);
     });
   }
 
   function atualizarNavegacao() {
     $('mes-nome').textContent = nomeMes(estado.mes, estado.ano);
-    var ehAtual = estado.ano === hoje.getFullYear() && estado.mes === hoje.getMonth() + 1;
-    $('next').disabled = ehAtual;
+    $('next').disabled = estado.ano === hoje.getFullYear() && estado.mes === hoje.getMonth() + 1;
   }
 
   function nomeMes(m, a) {
@@ -88,18 +267,17 @@
     if (m < 1) { m = 12; a--; }
     if (m > 12) { m = 1; a++; }
     estado.mes = m; estado.ano = a; estado.todos = false;
-    carregar();
+    carregarResumo();
   }
 
-  // ── Desenho ──────────────────────────────────────────────────────────────
   function desenhar(d) {
-    $('saldo').textContent = MOEDA.format(d.saldo);
-    $('gasto').textContent = MOEDA.format(d.total_mes);
+    setSaldo(d.saldo);
+    $('gasto').textContent = moeda(d.total_mes);
     desenharDelta(d);
     desenharCategorias(d);
     desenharDias(d);
     desenharMeses(d);
-    desenharLista(d);
+    desenharLancamentos(d);
   }
 
   function desenharDelta(d) {
@@ -142,13 +320,13 @@
       li.appendChild(ponto);
       li.appendChild(h('span', 'nome', c.rotulo));
       li.appendChild(h('span', 'pct', (d.total_mes > 0 ? (c.total / d.total_mes * 100).toFixed(0) : 0) + '%'));
-      li.appendChild(h('span', 'valor', MOEDA.format(c.total)));
+      li.appendChild(h('span', 'valor', moeda(c.total)));
       ul.appendChild(li);
     });
     box.appendChild(ul);
   }
 
-  // Gráfico de barras em SVG. itens: [{rotulo, valor, descricao, destaque}]
+  // Gráfico de barras em SVG. itens: [{rotulo, valor, descricao, destaque, mostrarRotulo}]
   function graficoBarras(box, leitura, itens, rotuloEixo) {
     limpar(box);
     var W = 320, H = 120, base = 100, topo = 8;
@@ -160,9 +338,10 @@
     var passo = W / itens.length, larg = Math.max(2, passo * 0.68);
     itens.forEach(function (it, idx) {
       var altura = max > 0 ? (it.valor / max) * (base - topo) : 0;
+      var minimo = it.valor > 0 ? 1.5 : 0;
       var x = idx * passo + (passo - larg) / 2;
       var barra = s('rect', {
-        x: x, y: base - Math.max(altura, it.valor > 0 ? 1.5 : 0), width: larg, height: Math.max(altura, it.valor > 0 ? 1.5 : 0),
+        x: x, y: base - Math.max(altura, minimo), width: larg, height: Math.max(altura, minimo),
         rx: 2, 'class': 'barra', tabindex: 0, role: 'button', 'aria-label': it.descricao
       });
       barra.style.fill = it.destaque ? 'var(--destaque)' : 'var(--suave)';
@@ -188,9 +367,8 @@
     for (var dia = 1; dia <= diasNoMes; dia++) {
       var v = porDia[dia] || 0;
       itens.push({
-        rotulo: String(dia), valor: v, destaque: v > 0,
-        mostrarRotulo: dia === 1 || dia % 5 === 0,
-        descricao: 'Dia ' + dia + ': ' + (v > 0 ? MOEDA.format(v) : 'sem gastos')
+        rotulo: String(dia), valor: v, destaque: v > 0, mostrarRotulo: dia === 1 || dia % 5 === 0,
+        descricao: 'Dia ' + dia + ': ' + (v > 0 ? moeda(v) : 'sem gastos')
       });
     }
     $('leitura-dias').textContent = d.dias.length ? 'Toque numa barra para ver o valor.' : 'Nenhum gasto neste mês.';
@@ -201,14 +379,14 @@
     var itens = d.historico.map(function (m, idx) {
       return {
         rotulo: m.rotulo, valor: m.total, destaque: idx === d.historico.length - 1, mostrarRotulo: true,
-        descricao: nomeMes(m.mes, m.ano) + ': ' + MOEDA.format(m.total)
+        descricao: nomeMes(m.mes, m.ano) + ': ' + moeda(m.total)
       };
     });
     $('leitura-meses').textContent = 'Toque numa barra para ver o valor.';
     graficoBarras($('grafico-meses'), $('leitura-meses'), itens, 'Gastos dos últimos 6 meses');
   }
 
-  function desenharLista(d) {
+  function desenharLancamentos(d) {
     var ul = $('lista'), mais = $('mais');
     limpar(ul);
     $('qtd').textContent = d.gastos.length ? '(' + d.gastos.length + (d.gastos.length >= 500 ? '+' : '') + ')' : '';
@@ -225,7 +403,12 @@
       info.appendChild(h('span', 'cat', g.rotulo));
       if (g.descricao) info.appendChild(h('span', 'desc', g.descricao));
       li.appendChild(info);
-      li.appendChild(h('span', 'val', MOEDA.format(g.valor)));
+      li.appendChild(h('span', 'val', moeda(g.valor)));
+      var del = h('button', 'excluir', '🗑');
+      del.type = 'button';
+      del.setAttribute('aria-label', 'Excluir gasto de ' + moeda(g.valor));
+      del.addEventListener('click', function () { excluirGasto(g); });
+      li.appendChild(del);
       ul.appendChild(li);
     });
     if (!estado.todos && d.gastos.length > LIMITE_LISTA) {
@@ -236,9 +419,200 @@
     }
   }
 
+  function excluirGasto(g) {
+    confirmar('Excluir este gasto de ' + moeda(g.valor) + '? O valor volta para o saldo.', function () {
+      api('DELETE', '/api/gastos/' + g.id).then(function (r) {
+        setSaldo(r.saldo);
+        toast('Gasto excluído.', false);
+        carregarResumo();
+      }).catch(falha);
+    });
+  }
+
   $('prev').addEventListener('click', function () { mover(-1); });
   $('next').addEventListener('click', function () { mover(1); });
-  $('mais').addEventListener('click', function () { estado.todos = true; desenharLista(estado.dados); });
+  $('mais').addEventListener('click', function () { estado.todos = true; desenharLancamentos(estado.dados); });
 
-  carregar();
+  // ── Lançar gasto ───────────────────────────────────────────────────────────
+  $('form-gasto').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var campoValor = $('gasto-valor');
+    var valor = parseValor(campoValor.value);
+    marcarInvalido(campoValor, valor === null);
+    if (!estado.catGasto) { toast('Escolha uma categoria.', true); return; }
+    if (valor === null) { toast('Informe o valor no formato 29,90.', true); campoValor.focus(); return; }
+    var corpo = {
+      categoria: estado.catGasto, valor: valor,
+      descricao: $('gasto-desc').value, data: $('gasto-data').value || null
+    };
+    enviar(ev.submitter || this.querySelector('button[type=submit]'), api('POST', '/api/gastos', corpo))
+      .then(function (r) {
+        setSaldo(r.saldo);
+        estado.resumoDesatualizado = true;
+        campoValor.value = '';
+        $('gasto-desc').value = '';
+        toast('Gasto de ' + moeda(valor) + ' lançado. Saldo: ' + moeda(r.saldo), false);
+      }).catch(falha);
+  });
+
+  // ── Lista de compras ───────────────────────────────────────────────────────
+  function carregarLista() {
+    api('GET', '/api/lista').then(desenharItens).catch(falha);
+  }
+
+  function desenharItens(d) {
+    setSaldo(d.saldo);
+    var ul = $('itens');
+    limpar(ul);
+    if (!d.itens.length) ul.appendChild(h('li', 'vazio', 'A lista está vazia.'));
+    d.itens.forEach(function (it) {
+      var li = h('li');
+      var info = h('span', 'info');
+      info.appendChild(h('span', 'cat', it.nome));
+      info.appendChild(h('span', 'sub', it.quantidade + ' × ' + moeda(it.valor_unit)));
+      li.appendChild(info);
+      li.appendChild(h('span', 'val', moeda(it.subtotal)));
+      var del = h('button', 'excluir', '🗑');
+      del.type = 'button';
+      del.setAttribute('aria-label', 'Remover ' + it.nome);
+      del.addEventListener('click', function () {
+        api('DELETE', '/api/lista/' + it.id).then(desenharItens).catch(falha);
+      });
+      li.appendChild(del);
+      ul.appendChild(li);
+    });
+    $('itens-total').textContent = d.itens.length ? 'Total: ' + moeda(d.total) : '';
+    $('acoes-lista').hidden = !d.itens.length || !$('form-finalizar').hidden;
+    if (!d.itens.length) $('form-finalizar').hidden = true;
+  }
+
+  $('form-item').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var nome = $('item-nome'), valorEl = $('item-valor'), qtdEl = $('item-qtd');
+    var valor = parseValor(valorEl.value);
+    var qtd = parseInt(qtdEl.value, 10);
+    marcarInvalido(nome, !nome.value.trim());
+    marcarInvalido(valorEl, valor === null);
+    if (!nome.value.trim()) { toast('Informe o nome do item.', true); nome.focus(); return; }
+    if (valor === null) { toast('Informe o valor no formato 8,50.', true); valorEl.focus(); return; }
+    if (!(qtd >= 1 && qtd <= 999)) { toast('A quantidade deve ficar entre 1 e 999.', true); qtdEl.focus(); return; }
+    enviar(ev.submitter || this.querySelector('button[type=submit]'),
+      api('POST', '/api/lista', { nome: nome.value, valor_unit: valor, quantidade: qtd }))
+      .then(function (d) {
+        nome.value = ''; valorEl.value = ''; qtdEl.value = '1';
+        desenharItens(d);
+        nome.focus();
+      }).catch(falha);
+  });
+
+  $('btn-finalizar').addEventListener('click', function () {
+    $('form-finalizar').hidden = false;
+    $('acoes-lista').hidden = true;
+  });
+  $('fin-cancelar').addEventListener('click', function () {
+    $('form-finalizar').hidden = true;
+    $('acoes-lista').hidden = false;
+  });
+  $('btn-limpar').addEventListener('click', function () {
+    confirmar('Apagar todos os itens da lista?', function () {
+      api('POST', '/api/lista/limpar', {}).then(desenharItens).catch(falha);
+    });
+  });
+  $('form-finalizar').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    if (!estado.catFinal) { toast('Escolha a categoria do gasto.', true); return; }
+    var corpo = { categoria: estado.catFinal, abater: $('fin-abater').checked, salvar: $('fin-salvar').checked };
+    enviar(ev.submitter || this.querySelector('button[type=submit]'), api('POST', '/api/lista/finalizar', corpo))
+      .then(function (r) {
+        $('form-finalizar').hidden = true;
+        estado.resumoDesatualizado = true;
+        toast('Compra de ' + moeda(r.total) + ' finalizada.' + (r.abatido ? ' Saldo: ' + moeda(r.saldo) : ''), false);
+        carregarLista();
+      }).catch(falha);
+  });
+
+  // ── Conta (saldo e usuários) ───────────────────────────────────────────────
+  function carregarConta() {
+    api('GET', '/api/me').then(function (me) { setSaldo(me.saldo); }).catch(falha);
+    if (estado.me && estado.me.admin) carregarUsuarios();
+  }
+
+  $('form-saldo').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var campo = $('saldo-valor'), valor = parseValor(campo.value);
+    marcarInvalido(campo, valor === null);
+    if (valor === null) { toast('Informe o valor no formato 500,00.', true); campo.focus(); return; }
+    enviar(ev.submitter || this.querySelector('button[type=submit]'), api('POST', '/api/saldo/adicionar', { valor: valor }))
+      .then(function (r) {
+        setSaldo(r.saldo);
+        campo.value = '';
+        estado.resumoDesatualizado = true;
+        toast('Saldo atualizado: ' + moeda(r.saldo), false);
+      }).catch(falha);
+  });
+
+  $('btn-zerar').addEventListener('click', function () {
+    confirmar('Zerar o saldo? Os gastos já lançados não são apagados.', function () {
+      api('POST', '/api/saldo/zerar', { confirmar: true }).then(function (r) {
+        setSaldo(r.saldo);
+        estado.resumoDesatualizado = true;
+        toast('Saldo zerado.', false);
+      }).catch(falha);
+    });
+  });
+
+  // ── Administração de usuários ──────────────────────────────────────────────
+  function carregarUsuarios() {
+    api('GET', '/api/admin/usuarios').then(desenharUsuarios).catch(falha);
+  }
+
+  function desenharUsuarios(r) {
+    var ul = $('usuarios');
+    limpar(ul);
+    if (!r.usuarios.length) ul.appendChild(h('li', 'vazio', 'Nenhum usuário além de você.'));
+    r.usuarios.forEach(function (u) {
+      var li = h('li');
+      var info = h('span', 'info');
+      info.appendChild(h('span', 'cat', u.nome || 'Sem nome'));
+      info.appendChild(h('span', 'sub', 'ID ' + u.id));
+      li.appendChild(info);
+      li.appendChild(h('span', 'selo ' + u.status, SELOS[u.status] || u.status));
+      var botoes = h('span', 'botoes');
+      if (u.status !== 'ativo') botoes.appendChild(botaoUsuario('✓', 'Aprovar ' + (u.nome || u.id), u.id, 'aprovar', 'ok'));
+      if (u.status === 'pendente') botoes.appendChild(botaoUsuario('✕', 'Recusar ' + (u.nome || u.id), u.id, 'recusar', ''));
+      if (u.status !== 'pendente') botoes.appendChild(botaoUsuario('🗑', 'Remover ' + (u.nome || u.id), u.id, 'remover', ''));
+      li.appendChild(botoes);
+      ul.appendChild(li);
+    });
+  }
+
+  function botaoUsuario(simbolo, rotulo, id, acao, extra) {
+    var b = h('button', 'excluir ' + extra, simbolo);
+    b.type = 'button';
+    b.setAttribute('aria-label', rotulo);
+    b.addEventListener('click', function () {
+      var executar = function () {
+        api('POST', '/api/admin/usuarios/' + id + '/' + acao, {}).then(desenharUsuarios).catch(falha);
+      };
+      if (acao === 'remover') confirmar('Remover este usuário? Os dados dele ficam guardados.', executar); else executar();
+    });
+    return b;
+  }
+
+  $('form-usuario').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var idEl = $('usuario-id'), texto = idEl.value.trim();
+    var valido = /^\d{1,15}$/.test(texto) && Number(texto) > 0;
+    marcarInvalido(idEl, !valido);
+    if (!valido) { toast('Informe o ID numérico do Telegram.', true); idEl.focus(); return; }
+    enviar(ev.submitter || this.querySelector('button[type=submit]'),
+      api('POST', '/api/admin/usuarios', { id: Number(texto), nome: $('usuario-nome').value }))
+      .then(function (r) {
+        idEl.value = ''; $('usuario-nome').value = '';
+        desenharUsuarios(r);
+        toast('Acesso liberado.', false);
+      }).catch(falha);
+  });
+
+  iniciar();
 })();

@@ -8,6 +8,8 @@ from handlers import status
 from tools import fazer_download
 from wallet import handle_wallet_callback, show_wallet_menu
 from sorteio import handle_sorteio_callback
+import acesso
+from webapp import notificar_liberado
 
 
 # 🔘 Handler dos botões inline
@@ -65,11 +67,35 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     elif query.data == "sorteio" or query.data.startswith("sort_"):
         await handle_sorteio_callback(query, context)
+    elif query.data.startswith("acesso_"):
+        await handle_acesso_callback(query, context)
     elif query.data == "carteira" or query.data.startswith("wallet_"):
         await handle_wallet_callback(query, context)
     elif query.data == "voltar":
         # Voltar ao menu principal
         await show_menu(query)
+
+
+async def handle_acesso_callback(query, context):
+    """Aprova/recusa pedido de acesso à Carteira: acesso_ok_<id> ou acesso_no_<id>.
+
+    Só o administrador chega aqui (button_handler já filtra com is_authorized).
+    """
+    partes = query.data.split("_")
+    if len(partes) != 3 or partes[1] not in ("ok", "no") or not partes[2].isdigit():
+        await query.edit_message_text("⚠️ Pedido de acesso inválido.")
+        return
+    uid = int(partes[2])
+    if not acesso.id_valido(uid) or uid == acesso.ADMIN_ID:
+        await query.edit_message_text("⚠️ Pedido de acesso inválido.")
+        return
+    if partes[1] == "ok":
+        acesso.definir(uid, "ativo")
+        await query.edit_message_text(f"✅ Acesso à Carteira liberado ao ID {uid}.")
+        await notificar_liberado(context.bot, uid)
+    else:
+        acesso.definir(uid, "negado")
+        await query.edit_message_text(f"🚫 Pedido de acesso do ID {uid} recusado.")
 
 
 async def show_menu(query):

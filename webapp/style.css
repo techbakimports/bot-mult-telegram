@@ -85,3 +85,92 @@ button:focus-visible { outline: 2px solid var(--destaque); outline-offset: 2px; 
   display: block; width: 100%; margin-top: 8px; padding: 12px; border: 0; border-radius: 12px;
   background: var(--bg2); color: var(--texto); font-size: .95rem; cursor: pointer;
 }
+
+/* ─── Abas, formulários e ações ─────────────────────────────────────────── */
+main { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
+.titulo { margin: 4px 0 12px; font-size: 1.15rem; font-weight: 600; }
+.bloco h2 { margin-top: 0; }
+
+.tabs {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; display: flex;
+  background: var(--bg); border-top: 1px solid var(--bg2);
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+}
+.tabs button {
+  flex: 1; border: 0; background: none; color: var(--suave); cursor: pointer; border-radius: 12px;
+  min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; font-size: 1.15rem; line-height: 1;
+}
+.tabs button span { font-size: .7rem; }
+.tabs button.ativa { color: var(--destaque); background: var(--bg2); }
+
+.form { display: flex; flex-direction: column; gap: 12px; }
+.form.linha { flex-direction: row; flex-wrap: wrap; align-items: flex-end; }
+.form label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--suave); flex: 1 1 120px; min-width: 0; }
+.form label.grande { flex: 2 1 160px; }
+.form label.pequeno { flex: 0 1 72px; }
+.form label.check { flex-direction: row; align-items: center; gap: 10px; color: var(--texto); font-size: .95rem; }
+.form label.check input { width: 22px; height: 22px; padding: 0; flex: none; }
+.opcional { font-weight: 400; opacity: .7; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+legend { font-size: .85rem; color: var(--suave); padding: 0; margin-bottom: 6px; }
+input[type="text"], input[type="number"], input[type="date"] {
+  width: 100%; min-height: 46px; padding: 10px 12px; font: inherit; font-size: 1rem; color: var(--texto);
+  background: var(--bg2); border: 1px solid transparent; border-radius: 12px;
+}
+input:focus-visible { outline: 2px solid var(--destaque); outline-offset: 1px; }
+input[aria-invalid="true"] { border-color: var(--ruim); }
+
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chips button {
+  border: 2px solid transparent; background: var(--bg2); color: var(--texto); border-radius: 999px;
+  padding: 10px 14px; min-height: 44px; font-size: .95rem; cursor: pointer;
+}
+.chips button[aria-checked="true"] { border-color: var(--destaque); font-weight: 600; }
+
+.primario, .secundario, .perigo {
+  min-height: 46px; padding: 10px 16px; border: 0; border-radius: 12px; font: inherit; font-size: 1rem; cursor: pointer;
+}
+.primario { background: var(--destaque); color: var(--destaque-texto); font-weight: 600; }
+.secundario { background: var(--bg2); color: var(--texto); }
+.perigo { background: none; color: var(--ruim); border: 1px solid var(--ruim); margin-top: 14px; width: 100%; }
+button:disabled { opacity: .5; cursor: default; }
+.mes + .aviso, .aviso + #conteudo { margin-top: 0; }
+#mais { margin-top: 8px; width: 100%; }
+.acoes { display: flex; gap: 10px; margin-bottom: 12px; }
+.acoes button { flex: 1; }
+.form .acoes { margin-bottom: 0; }
+
+.grande-valor { display: block; font-size: 1.8rem; margin: 2px 0 14px; overflow-wrap: anywhere; }
+.total { margin: 10px 0 0; text-align: right; font-weight: 600; }
+.rodape { text-align: center; font-size: .8rem; color: var(--suave); }
+
+.lista .excluir {
+  flex: none; width: 40px; height: 40px; border: 0; border-radius: 10px; background: var(--bg2);
+  color: var(--ruim); font-size: 1rem; cursor: pointer;
+}
+.lista .botoes { display: flex; gap: 6px; flex: none; }
+.lista .botoes .ok { color: var(--bom); }
+.lista .sub { font-size: .8rem; color: var(--suave); }
+.selo { font-size: .7rem; border-radius: 999px; padding: 2px 8px; background: var(--bg2); color: var(--suave); }
+.selo.pendente { color: #b7791f; }
+.selo.ativo { color: var(--bom); }
+.selo.negado { color: var(--ruim); }
+
+.toast {
+  position: fixed; left: 16px; right: 16px; bottom: calc(80px + env(safe-area-inset-bottom)); z-index: 20;
+  max-width: 520px; margin: 0 auto; padding: 12px 16px; border-radius: 12px; text-align: center; font-size: .95rem;
+  background: var(--texto); color: var(--bg); box-shadow: 0 4px 16px rgba(0,0,0,.25);
+}
+.toast.erro { background: var(--ruim); color: #fff; }
+
+.login { text-align: center; padding: 32px 8px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.login-icone { font-size: 3rem; }
+.login h1 { margin: 0; }
+.login-quem { color: var(--suave); margin: 0; overflow-wrap: anywhere; }
+.login-msg { margin: 8px 0 12px; max-width: 32ch; }
+.login .primario { min-width: 220px; }
+
+/* Em formulário em coluna o rótulo não pode crescer na vertical */
+.form:not(.linha) label { flex: none; }
+.acoes .secundario { background: var(--bg); }

@@ -2,7 +2,7 @@
 Bot Telegram - Arquivo Principal
 Executa o bot e registra todos os handlers
 """
-from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
+from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
@@ -11,7 +11,7 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
-from config import TOKEN
+from config import TOKEN, WEBAPP_URL
 from utils import is_authorized
 from handlers import status, whois_lookup, ping_site
 from tools import (
@@ -50,8 +50,17 @@ async def cancelar(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Comando inicial do bot"""
     if not is_authorized(update):
+        # Outras pessoas só enxergam a Carteira (Mini App); o acesso é decidido no login dela.
+        chat = update.effective_chat
+        if WEBAPP_URL and update.message and chat and chat.type == "private":
+            await update.message.reply_text(
+                "💰 Carteira de gastos\n\nToque no botão para entrar.",
+                reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("💰 Abrir Carteira", web_app=WebAppInfo(url=WEBAPP_URL))]]
+                ),
+            )
         return
-    
+
     # Criar os botões inline com todas as opções
     keyboard = [
         [InlineKeyboardButton("Status", callback_data="status"), InlineKeyboardButton("Whois", callback_data="whois")],
