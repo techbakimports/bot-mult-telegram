@@ -7,8 +7,10 @@ import sqlite3
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
+from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from telegram.ext import ContextTypes
+
+from config import WEBAPP_URL
 
 GASTOS_DIR = Path("gastos")
 
@@ -95,6 +97,74 @@ def _resumo(user_id: int, mes: int, ano: int) -> list:
                ORDER BY SUM(valor) DESC""",
             (f"{mes:02d}", str(ano)),
         ).fetchall()
+
+
+def _mes_anterior(mes: int, ano: int) -> tuple:
+    return (12, ano - 1) if mes == 1 else (mes - 1, ano)
+
+
+def dashboard_data(user_id: int, mes: int, ano: int) -> dict:
+    """Dados do dashboard (Mini App) para o mês/ano pedido. Somente leitura."""
+    filtro ="strftime('%m', data) = ? AND strftime('%Y', data) = ?"
+    par = (f"{mes:02d}", str(ano))
+
+    with _get_conn(user_id) as conn:
+        saldo = conn.execute("SELECT valor FROM saldo WHERE id = 1").fetchone()[0]
+
+        por_categoria = conn.execute(
+            f"SELECT categoria, SUM(valor) FROM gastos WHERE {filtro} "
+            "GROUP BY categoria ORDER BY SUM(valor) DESC", par,
+        ).fetchall()
+
+        por_dia = conn.execute(
+            f"SELECT CAST(strftime('%d', data) AS INTEGER), SUM(valor) FROM gastos "
+            f"WHERE {filtro} GROUP BY 1 ORDER BY 1", par,
+        ).fetchall()
+
+        gastos = conn.execute(
+            f"SELECT id, categoria, valor, descricao, data FROM gastos WHERE {filtro} "
+            "ORDER BY data DESC, id DESC LIMIT 500", par,
+        ).fetchall()
+
+        # Últimos 6 meses terminando no mês pedido (do mais antigo ao mais novo)
+        meses = []
+        m, a = mes, ano
+        for _ in range(6):
+            meses.append((m, a))
+            m, a = _mes_anterior(m, a)
+        meses.reverse()
+        historico = []
+        for m, a in meses:
+            total = conn.execute(
+                "SELECT COALESCE(SUM(valor), 0) FROM gastos "
+                "WHERE strftime('%m', data) = ? AND strftime('%Y', data) = ?",
+                (f"{m:02d}", str(a)),
+            ).fetchone()[0]
+            historico.append({"mes": m, "ano": a, "rotulo": MESES_PT[m][:3], "total": round(total, 2)})
+
+    total_mes = round(sum(v for _, v in por_categoria), 2)
+    total_ant = historico[-2]["total"]  # o mês anterior é sempre o penúltimo da série
+
+    return {
+        "mes": mes,
+        "ano": ano,
+        "mes_nome": _mes_nome(mes, ano),
+        "saldo": round(saldo, 2),
+        "total_mes": total_mes,
+        "total_mes_anterior": total_ant,
+        "num_gastos": len(gastos),
+        "categorias": [
+            {"chave": c, "rotulo": CATEGORIAS.get(c, c), "total": round(v, 2)}
+            for c, v in por_categoria
+        ],
+        "dias": [{"dia": d, "total": round(v, 2)} for d, v in por_dia],
+        "historico": historico,
+        "gastos": [
+            {"id": i, "categoria": c, "rotulo": CATEGORIAS.get(c, c), "valor": round(v, 2),
+             "descricao": d or "", "data": dt}
+            for i, c, v, d, dt in gastos
+        ],
+    }
 
 
 def _deletar(user_id: int, gasto_id: int) -> bool:
@@ -252,7 +322,7 @@ def _esc(text: str) -> str:
 # ─── Teclados ─────────────────────────────────────────────────────────────────
 
 def _kbd_wallet() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
+    linhas = [
         [
             InlineKeyboardButton("➕ Lançar Gasto", callback_data="wallet_lancar"),
             InlineKeyboardButton("💳 Saldo",        callback_data="wallet_saldo"),
@@ -262,8 +332,12 @@ def _kbd_wallet() -> InlineKeyboardMarkup:
             InlineKeyboardButton("📋 Ver Gastos",    callback_data="wallet_ver"),
             InlineKeyboardButton("📊 Resumo do Mês", callback_data="wallet_resumo"),
         ],
-        [InlineKeyboardButton("◀️ Voltar", callback_data="voltar")],
-    ])
+    ]
+    # Botão do Mini App só aparece se o endereço HTTPS estiver configurado
+    if WEBAPP_URL:
+        linhas.append([InlineKeyboardButton("📈 Dashboard", web_app=WebAppInfo(url=WEBAPP_URL))])
+    linhas.append([InlineKeyboardButton("◀️ Voltar", callback_data="voltar")])
+    return InlineKeyboardMarkup(linhas)
 
 
 def _kbd_categorias() -> InlineKeyboardMarkup:
@@ -425,14 +499,14 @@ async def show_wallet_menu(query) -> None:
     saldo = _get_saldo(user_id)
     rows = _resumo(user_id, now.month, now.year)
     gasto_mes = sum(v for _, v in rows)
-    disponivel = saldo - gasto_mes
 
+    # O saldo já é abatido a cada gasto lançado; subtrair o gasto do mês de novo
+    # contaria o mesmo valor duas vezes.
     text = (
         "💰 *Carteira de Gastos*\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        f"💳 Saldo: *{_fmt(saldo)}*\n"
-        f"📉 Gasto em {MESES_PT[now.month]}: *{_fmt(gasto_mes)}*\n"
-        f"✅ Disponível: *{_fmt(disponivel)}*"
+        f"💳 Saldo atual: *{_fmt(saldo)}*\n"
+        f"📉 Gasto em {MESES_PT[now.month]}: *{_fmt(gasto_mes)}*"
     )
     await query.edit_message_text(text, reply_markup=_kbd_wallet(), parse_mode="Markdown")
 
@@ -513,13 +587,11 @@ async def handle_wallet_callback(query, context: ContextTypes.DEFAULT_TYPE) -> N
         now = datetime.now()
         rows = _resumo(user_id, now.month, now.year)
         gasto_mes = sum(v for _, v in rows)
-        disponivel = saldo - gasto_mes
         text = (
             "💳 *Saldo*\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            f"✅ Disponível: *{_fmt(disponivel)}*\n"
-            f"📉 Gasto em {MESES_PT[now.month]}: *{_fmt(gasto_mes)}*\n"
-            f"🏦 Saldo total: *{_fmt(saldo)}*"
+            f"🏦 Saldo atual: *{_fmt(saldo)}*\n"
+            f"📉 Gasto em {MESES_PT[now.month]}: *{_fmt(gasto_mes)}*"
         )
         await query.edit_message_text(text, reply_markup=_kbd_saldo(), parse_mode="Markdown")
 

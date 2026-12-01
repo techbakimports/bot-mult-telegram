@@ -15,6 +15,13 @@ TOKEN = os.getenv("BOT_TOKEN")
 # ID do usuário autorizado
 AUTHORIZED_ID = 109787324
 
+# Mini App (dashboard da carteira). Só é ativado se WEBAPP_URL estiver definida.
+# WEBAPP_URL = endereço HTTPS público (via Caddy) que o Telegram abre, ex: https://carteira.exemplo.com.br
+# O servidor interno escuta só em 127.0.0.1; o Caddy faz o proxy para ele.
+WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
+WEBAPP_HOST = os.getenv("WEBAPP_HOST", "127.0.0.1")
+WEBAPP_PORT = int(os.getenv("WEBAPP_PORT", "8002"))
+
 # Opcional: geração de imagens com DALL-E 3 (https://platform.openai.com/api-keys)
 # Sem chave, o bot usa Pollinations (gratuito, qualidade variável).
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")

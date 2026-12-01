@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Carteira</title>
+<link rel="stylesheet" href="/style.css">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+<main>
+  <header class="mes">
+    <button id="prev" type="button" aria-label="Mês anterior">‹</button>
+    <h1 id="mes-nome">Carteira</h1>
+    <button id="next" type="button" aria-label="Próximo mês">›</button>
+  </header>
+
+  <p id="aviso" class="aviso" hidden></p>
+
+  <section id="conteudo" hidden>
+    <div class="cards">
+      <div class="card">
+        <span class="rotulo">Saldo atual</span>
+        <strong id="saldo">—</strong>
+      </div>
+      <div class="card">
+        <span class="rotulo">Gasto no mês</span>
+        <strong id="gasto">—</strong>
+        <span id="delta" class="delta"></span>
+      </div>
+    </div>
+
+    <section class="bloco">
+      <h2>Por categoria</h2>
+      <div id="categorias" class="categorias"></div>
+    </section>
+
+    <section class="bloco">
+      <h2>Gastos por dia</h2>
+      <div id="grafico-dias" class="grafico"></div>
+      <p id="leitura-dias" class="leitura">Toque numa barra para ver o valor.</p>
+    </section>
+
+    <section class="bloco">
+      <h2>Últimos 6 meses</h2>
+      <div id="grafico-meses" class="grafico"></div>
+      <p id="leitura-meses" class="leitura">Toque numa barra para ver o valor.</p>
+    </section>
+
+    <section class="bloco">
+      <h2>Lançamentos <span id="qtd" class="qtd"></span></h2>
+      <ul id="lista" class="lista"></ul>
+      <button id="mais" type="button" class="mais" hidden></button>
+    </section>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

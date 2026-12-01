@@ -27,6 +27,7 @@ from tools import (
 from button_handler import button_handler, show_menu
 from wallet import handle_wallet_input, handle_wallet_photo
 from sorteio import sortear, handle_sorteio_input
+from webapp import start_webapp, stop_webapp
 
 
 # ❌ /cancelar
@@ -138,7 +139,13 @@ async def handle_photo_message(update: Update, context: ContextTypes.DEFAULT_TYP
 # 🤖 Main
 def main():
     """Função principal que inicia o bot"""
-    app = ApplicationBuilder().token(TOKEN).build()
+    app = (
+        ApplicationBuilder()
+        .token(TOKEN)
+        .post_init(start_webapp)       # Mini App (só sobe se WEBAPP_URL estiver definida)
+        .post_shutdown(stop_webapp)
+        .build()
+    )
 
     # Handlers dos comandos
     app.add_handler(CommandHandler("start", start))
