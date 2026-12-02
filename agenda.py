@@ -412,6 +412,48 @@ def ids_com_carteira() -> list:
     return [i for i in ids if (wallet.GASTOS_DIR / f"{i}.db").exists()]
 
 
+# ─── Previsão ─────────────────────────────────────────────────────────────────
+
+MEDIA_MESES = 3  # janela de meses usada para estimar o gasto variável do mês seguinte
+
+
+def previsao_mes_seguinte(user_id: int, hoje_: date = None) -> dict:
+    """Estimativa pro mês seguinte: saldo + a receber (parcelas) - contas fixas - média de gastos variáveis.
+
+    Não existe um registro de receita no app (só o saldo, um número só, sem histórico de data);
+    por isso isto é uma estimativa a partir do que já existe, não uma previsão exata.
+    """
+    hoje_ = hoje_ or hoje()
+    prox = somar_meses(date(hoje_.year, hoje_.month, 1), 1)
+    fim = somar_meses(prox, 1)
+
+    fixas = listar_fixas(user_id, hoje_)
+    dash = wallet.dashboard_data(user_id, hoje_.month, hoje_.year)
+    anteriores = dash["historico"][:-1][-MEDIA_MESES:]  # até N meses completos antes do atual
+    media_variavel = round(sum(m["total"] for m in anteriores) / len(anteriores), 2) if anteriores else 0.0
+
+    with closing(_conn(user_id)) as conn:
+        receber = conn.execute(
+            "SELECT COALESCE(SUM(valor), 0) FROM parcelas "
+            "WHERE recebida_em IS NULL AND vencimento >= ? AND vencimento < ?",
+            (prox.isoformat(), fim.isoformat()),
+        ).fetchone()[0]
+        saldo = wallet._saldo_atual(conn)
+
+    receber_previsto = round(receber, 2)
+    despesas_previstas = round(fixas["total_mensal"] + media_variavel, 2)
+    return {
+        "mes": prox.month, "ano": prox.year, "mes_nome": wallet._mes_nome(prox.month, prox.year),
+        "saldo_atual": round(saldo, 2),
+        "contas_fixas": fixas["total_mensal"],
+        "media_gastos_variaveis": media_variavel,
+        "receber_previsto": receber_previsto,
+        "despesas_previstas": despesas_previstas,
+        "previsao": round(saldo + receber_previsto - despesas_previstas, 2),
+        "meses_usados_media": len(anteriores),
+    }
+
+
 # ─── Mensagens e agendador ────────────────────────────────────────────────────
 
 def texto_parcela(p: dict, hoje_: date) -> str:

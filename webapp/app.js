@@ -391,11 +391,71 @@
       avisoResumo('', false);
       $('conteudo').hidden = false;
       desenhar(dados);
+      if (ehMesAtual()) carregarPrevisao(); else $('bloco-previsao').hidden = true;
     }).catch(function (e) {
       if (id !== estado.req) return;
       avisoResumo(e.message || 'Não foi possível carregar os dados.', true);
     });
   }
+
+  function ehMesAtual() {
+    return estado.mes === hoje.getMonth() + 1 && estado.ano === hoje.getFullYear();
+  }
+
+  function carregarPrevisao() {
+    api('GET', '/api/previsao').then(desenharPrevisao).catch(function () {
+      $('bloco-previsao').hidden = true;
+    });
+  }
+
+  function desenharPrevisao(d) {
+    var ul = $('previsao-linhas');
+    limpar(ul);
+    function linha(rotulo, valor) {
+      var li = h('li'), info = h('span', 'info');
+      info.appendChild(h('span', 'cat', rotulo));
+      li.appendChild(info);
+      li.appendChild(h('span', 'val', moeda(valor)));
+      ul.appendChild(li);
+    }
+    linha('Saldo atual', d.saldo_atual);
+    linha('Contas fixas', -d.contas_fixas);
+    linha('Média de gastos variáveis', -d.media_gastos_variaveis);
+    linha('A receber (parcelas)', d.receber_previsto);
+    $('previsao-resultado').textContent = 'Previsão para ' + d.mes_nome + ': ' + moeda(d.previsao);
+    $('bloco-previsao').hidden = false;
+  }
+
+  function baixarRelatorio() {
+    var botao = $('btn-relatorio');
+    botao.disabled = true;
+    var headers = { 'X-Telegram-Init-Data': tg ? tg.initData : '' };
+    if (estado.sessao) headers['X-Sessao'] = estado.sessao;
+    fetch('/api/relatorio?mes=' + estado.mes + '&ano=' + estado.ano, { method: 'GET', cache: 'no-store', headers: headers })
+      .then(function (r) {
+        var renovada = r.headers.get('X-Sessao');
+        if (renovada) estado.sessao = renovada;
+        if (!r.ok) {
+          return r.json().catch(function () { return {}; }).then(function (j) {
+            throw new Error(j.mensagem || 'Não foi possível gerar o relatório.');
+          });
+        }
+        return r.blob();
+      })
+      .then(function (blob) {
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'carteira-' + String(estado.mes).padStart(2, '0') + '-' + estado.ano + '.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+      })
+      .catch(function (e) { toast(e.message || 'Não foi possível gerar o relatório.', true); })
+      .then(function () { botao.disabled = false; });
+  }
+  $('btn-relatorio').addEventListener('click', baixarRelatorio);
 
   function atualizarNavegacao() {
     $('mes-nome').textContent = nomeMes(estado.mes, estado.ano);
@@ -655,9 +715,10 @@
   var LADO_FOTO = 1280;
 
   // Reduz a foto no celular antes de enviar: mais rápido e dentro do limite do servidor
-  function reduzirFoto(arquivo) {
+  function reduzirFoto(arquivo, ladoMax) {
+    ladoMax = ladoMax || LADO_FOTO;
     function desenhar(fonte, largura, altura) {
-      var escala = Math.min(1, LADO_FOTO / Math.max(largura, altura));
+      var escala = Math.min(1, ladoMax / Math.max(largura, altura));
       var canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(largura * escala));
       canvas.height = Math.max(1, Math.round(altura * escala));
@@ -707,6 +768,97 @@
       toast(e.status ? e.message : 'Não consegui abrir essa foto. Tente tirar de novo.', true);
     });
   });
+
+  // ── Foto do cupom fiscal (vários itens numa foto só) ────────────────────────
+  var LADO_FOTO_RECIBO = 1600;
+  var itensRecibo = [];
+
+  function desenharRecibo(itens) {
+    itensRecibo = itens;
+    var ul = $('recibo-itens');
+    limpar(ul);
+    itens.forEach(function (it, i) {
+      var li = h('li', 'recibo-item');
+      var check = document.createElement('input');
+      check.type = 'checkbox'; check.checked = true; check.dataset.i = i;
+      var nome = document.createElement('input');
+      nome.type = 'text'; nome.value = it.nome; nome.maxLength = 80;
+      var valor = document.createElement('input');
+      valor.type = 'text'; valor.inputMode = 'decimal'; valor.value = it.valor.toFixed(2).replace('.', ',');
+      var qtd = document.createElement('input');
+      qtd.type = 'number'; qtd.inputMode = 'numeric'; qtd.min = '1'; qtd.max = '999'; qtd.value = '1';
+      [nome, valor, qtd].forEach(function (campo) { campo.addEventListener('input', atualizarTotalRecibo); });
+      check.addEventListener('change', atualizarTotalRecibo);
+      li.appendChild(check); li.appendChild(nome); li.appendChild(valor); li.appendChild(qtd);
+      li._campos = { check: check, nome: nome, valor: valor, qtd: qtd };
+      ul.appendChild(li);
+    });
+    atualizarTotalRecibo();
+    $('bloco-recibo').hidden = false;
+  }
+
+  function atualizarTotalRecibo() {
+    var total = 0;
+    Array.prototype.forEach.call($('recibo-itens').children, function (li) {
+      if (!li._campos || !li._campos.check.checked) return;
+      var v = parseValor(li._campos.valor.value), q = parseInt(li._campos.qtd.value, 10);
+      if (v !== null && q >= 1) total += v * q;
+    });
+    $('recibo-total').textContent = 'Total marcado: ' + moeda(total);
+  }
+
+  function coletarItensRecibo() {
+    var itens = [];
+    Array.prototype.forEach.call($('recibo-itens').children, function (li) {
+      if (!li._campos || !li._campos.check.checked) return;
+      var nome = li._campos.nome.value.trim();
+      var valor = parseValor(li._campos.valor.value);
+      var qtd = parseInt(li._campos.qtd.value, 10);
+      if (nome && valor !== null && qtd >= 1) itens.push({ nome: nome, valor_unit: valor, quantidade: qtd });
+    });
+    return itens;
+  }
+
+  function fecharRecibo() {
+    $('bloco-recibo').hidden = true;
+    limpar($('recibo-itens'));
+    itensRecibo = [];
+  }
+
+  $('btn-foto-recibo').addEventListener('click', function () { $('foto-recibo-input').click(); });
+  $('foto-recibo-input').addEventListener('change', function () {
+    var arquivo = this.files && this.files[0];
+    this.value = '';
+    if (!arquivo) return;
+    var msg = $('recibo-msg'), botao = $('btn-foto-recibo');
+    msg.textContent = 'Lendo o cupom…';
+    botao.disabled = true;
+    reduzirFoto(arquivo, LADO_FOTO_RECIBO).then(function (blob) {
+      return api('POST', '/api/lista/foto-recibo', blob);
+    }).then(function (r) {
+      botao.disabled = false;
+      msg.textContent = 'Encontrei ' + r.itens.length + ' item(ns). Confira antes de adicionar. '
+        + 'Leituras restantes hoje: ' + r.restantes + '.';
+      desenharRecibo(r.itens);
+    }).catch(function (e) {
+      botao.disabled = false;
+      msg.textContent = '';
+      toast(e.status ? e.message : 'Não consegui abrir essa foto. Tente tirar de novo.', true);
+    });
+  });
+
+  $('btn-recibo-adicionar').addEventListener('click', function () {
+    var itens = coletarItensRecibo();
+    if (!itens.length) { toast('Marque ao menos um item.', true); return; }
+    enviar($('btn-recibo-adicionar'), api('POST', '/api/lista/lote', { itens: itens })).then(function (d) {
+      desenharItens(d);
+      $('recibo-msg').textContent = '';
+      fecharRecibo();
+      estado.resumoDesatualizado = true;
+      toast('Itens adicionados à lista.', false);
+    }).catch(falha);
+  });
+  $('btn-recibo-cancelar').addEventListener('click', fecharRecibo);
 
   $('btn-finalizar').addEventListener('click', function () {
     $('form-finalizar').hidden = false;
@@ -924,7 +1076,7 @@
   }
 
   function cartaoDivida(dv, hojeIso) {
-    var sec = h('section', 'bloco divida' + (dv.status === 'quitada' ? ' quitada' : ''));
+    var sec = h('section', 'bloco divida ' + dv.status);
     var topo = h('div', 'divida-topo');
     topo.appendChild(h('strong', '', dv.pessoa));
     topo.appendChild(h('span', 'selo ' + dv.status, ROTULO_STATUS[dv.status] || dv.status));

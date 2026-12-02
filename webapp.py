@@ -28,6 +28,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebAp
 import acesso
 import agenda
 import leitor
+import relatorio
 import wallet
 from config import TOKEN, WEBAPP_HOST, WEBAPP_PORT, WEBAPP_URL
 
@@ -410,6 +411,27 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
         return _json(await _bg(wallet.dashboard_data, user["id"], mes, ano))
 
     @_rota("acesso")
+    async def previsao(request, user, st, pin):
+        return _json(await _bg(agenda.previsao_mes_seguinte, user["id"]))
+
+    @_rota("acesso")
+    async def relatorio_pdf(request, user, st, pin):
+        agora = datetime.now()
+        try:
+            mes = int(request.query.get("mes", agora.month))
+            ano = int(request.query.get("ano", agora.year))
+        except ValueError:
+            raise _Requisicao("Parâmetros inválidos.")
+        if not (1 <= mes <= 12 and 2000 <= ano <= 2100):
+            raise _Requisicao("Parâmetros inválidos.")
+        pdf = await _bg(relatorio.gerar_pdf, user["id"], mes, ano)
+        nome = f"carteira-{mes:02d}-{ano}.pdf"
+        return web.Response(body=pdf, headers={
+            **_HEADERS_SEGURANCA, "Content-Type": "application/pdf",
+            "Content-Disposition": f"attachment; filename={nome}",
+        })
+
+    @_rota("acesso")
     async def lancar(request, user, st, pin):
         d = await _corpo(request)
         return _json(await _bg(
@@ -447,6 +469,14 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
         ), 201)
 
     @_rota("acesso")
+    async def lista_adicionar_lote(request, user, st, pin):
+        d = await _corpo(request)
+        itens = d.get("itens")
+        if not isinstance(itens, list):
+            raise _Requisicao("Lista de itens inválida.")
+        return _json(await _bg(wallet.lista_adicionar_lote, user["id"], itens), 201)
+
+    @_rota("acesso")
     async def lista_remover(request, user, st, pin):
         return _json(await _bg(wallet.lista_remover, user["id"], _id_da_url(request)))
 
@@ -456,6 +486,13 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
         if request.content_type not in ("image/jpeg", "image/png", "image/webp"):
             raise _Requisicao("Envie a foto como JPEG, PNG ou WEBP.")
         return _json(await leitor.ler_etiqueta_async(user["id"], await request.read()))
+
+    @_rota("acesso")
+    async def lista_foto_recibo(request, user, st, pin):
+        """Lê um cupom fiscal inteiro (corpo = bytes da imagem). Devolve a lista de itens SÓ para conferência."""
+        if request.content_type not in ("image/jpeg", "image/png", "image/webp"):
+            raise _Requisicao("Envie a foto como JPEG, PNG ou WEBP.")
+        return _json(await leitor.ler_recibo_async(user["id"], await request.read()))
 
     @_rota("acesso")
     async def lista_limpar(request, user, st, pin):
@@ -586,14 +623,18 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
     r.add_post("/api/pin/alterar", pin_alterar)
     r.add_post("/api/pin/remover", pin_remover)
     r.add_get("/api/dashboard", dashboard)
+    r.add_get("/api/previsao", previsao)
+    r.add_get("/api/relatorio", relatorio_pdf)
     r.add_post("/api/gastos", lancar)
     r.add_delete("/api/gastos/{id}", excluir_gasto)
     r.add_post("/api/saldo/adicionar", saldo_adicionar)
     r.add_post("/api/saldo/zerar", saldo_zerar)
     r.add_get("/api/lista", lista_obter)
     r.add_post("/api/lista", lista_adicionar)
+    r.add_post("/api/lista/lote", lista_adicionar_lote)
     r.add_delete("/api/lista/{id}", lista_remover)
     r.add_post("/api/lista/foto", lista_foto)
+    r.add_post("/api/lista/foto-recibo", lista_foto_recibo)
     r.add_post("/api/lista/limpar", lista_limpar)
     r.add_post("/api/lista/finalizar", lista_finalizar)
     r.add_get("/api/receber", receber_listar)

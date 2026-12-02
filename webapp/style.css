@@ -81,6 +81,15 @@ button:focus-visible { outline: 2px solid var(--destaque); outline-offset: 2px; 
 .lista .val { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
 .vazio { color: var(--suave); text-align: center; padding: 12px 0; margin: 0; }
 
+.recibo-item { align-items: center; flex-wrap: wrap; }
+.recibo-item input[type="checkbox"] { flex: none; width: 20px; height: 20px; }
+.recibo-item input[type="text"] { flex: 1 1 auto; min-width: 70px; }
+.recibo-item input[type="number"] { flex: none; width: 52px; }
+.recibo-item input {
+  background: var(--bg2); color: var(--texto); border: 1px solid transparent; border-radius: 8px;
+  padding: 6px 8px; font: inherit; font-size: .9rem; min-height: 36px;
+}
+
 .mais {
   display: block; width: 100%; margin-top: 8px; padding: 12px; border: 0; border-radius: 12px;
   background: var(--bg2); color: var(--texto); font-size: .95rem; cursor: pointer;
@@ -133,7 +142,7 @@ input[aria-invalid="true"] { border-color: var(--ruim); }
 }
 .primario { background: var(--destaque); color: var(--destaque-texto); font-weight: 600; }
 .secundario { background: var(--bg2); color: var(--texto); }
-.perigo { background: none; color: var(--ruim); border: 1px solid var(--ruim); margin-top: 14px; width: 100%; }
+.perigo { background: none; color: var(--suave); border: 1px solid var(--suave); margin-top: 14px; width: 100%; }
 button:disabled { opacity: .5; cursor: default; }
 .mes + .aviso, .aviso + #conteudo { margin-top: 0; }
 #mais { margin-top: 8px; width: 100%; }
@@ -221,6 +230,8 @@ input.pin-input {
 .selo.hoje { color: #b7791f; }
 .selo.futura { color: var(--bom); }
 .selo.quitada { color: var(--suave); }
+.divida.atrasada { border: 1px solid var(--ruim); }
+.divida.futura { border: 1px solid var(--bom); }
 .divida.quitada { opacity: .65; }
 .lista .rec, .lista .desfazer {
   border: 0; border-radius: 10px; min-height: 36px; padding: 0 12px; font: inherit; font-size: .85rem;

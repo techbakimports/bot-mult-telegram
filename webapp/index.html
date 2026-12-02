@@ -54,6 +54,13 @@
             <span id="delta" class="delta"></span>
           </div>
         </div>
+        <button id="btn-relatorio" type="button" class="secundario cheio">📄 Baixar relatório em PDF</button>
+        <section id="bloco-previsao" class="bloco" hidden>
+          <h2>Previsão para o mês seguinte</h2>
+          <ul id="previsao-linhas" class="lista"></ul>
+          <p id="previsao-resultado" class="total"></p>
+          <p class="sub-texto">Estimativa com base nas suas contas fixas, dívidas a receber e média de gastos. Não é uma previsão exata.</p>
+        </section>
         <section class="bloco"><h2>Por categoria</h2><div id="categorias" class="categorias"></div></section>
         <section class="bloco">
           <h2>Gastos por dia</h2>
@@ -100,6 +107,18 @@
       <button id="btn-foto" type="button" class="secundario cheio">📷 Ler etiqueta por foto</button>
       <input id="foto-input" type="file" accept="image/*" capture="environment" hidden>
       <p id="foto-msg" class="previa foto-msg" role="status" aria-live="polite"></p>
+      <button id="btn-foto-recibo" type="button" class="secundario cheio">🧾 Ler cupom fiscal (vários itens)</button>
+      <input id="foto-recibo-input" type="file" accept="image/*" capture="environment" hidden>
+      <p id="recibo-msg" class="previa foto-msg" role="status" aria-live="polite"></p>
+      <section id="bloco-recibo" class="bloco" hidden>
+        <h2>Itens do cupom</h2>
+        <ul id="recibo-itens" class="lista"></ul>
+        <p id="recibo-total" class="total"></p>
+        <div class="acoes">
+          <button id="btn-recibo-adicionar" type="button" class="primario">Adicionar itens marcados</button>
+          <button id="btn-recibo-cancelar" type="button" class="secundario">Cancelar</button>
+        </div>
+      </section>
       <form id="form-item" class="bloco form linha" autocomplete="off" novalidate>
         <label class="grande">Item
           <input id="item-nome" type="text" maxlength="80" placeholder="Ex.: feijão" required>

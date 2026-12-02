@@ -380,6 +380,30 @@ def lista_adicionar(user_id: int, nome, valor_unit, quantidade=1) -> dict:
     return lista_obter(user_id)
 
 
+def lista_adicionar_lote(user_id: int, itens) -> dict:
+    """Adiciona vários itens de uma vez (leitura de cupom fiscal). Tudo ou nada: valida todos antes de gravar."""
+    if not isinstance(itens, list) or not itens:
+        raise ErroValidacao("Nenhum item para adicionar.")
+    if len(itens) > LISTA_MAX_ITENS:
+        raise ErroValidacao(f"Envie no máximo {LISTA_MAX_ITENS} itens por vez.")
+    limpos = []
+    for it in itens:
+        if not isinstance(it, dict):
+            raise ErroValidacao("Item inválido.")
+        nome = _texto(it.get("nome"), "Informe o nome do item.", 80, obrigatorio=True)
+        vu = _valor(it.get("valor_unit"), "Valor")
+        qtd = _inteiro(it.get("quantidade", 1), 1, 999, "Quantidade")
+        limpos.append((nome, vu, qtd, round(vu * qtd, 2)))
+    with closing(_get_conn(user_id)) as conn, conn:
+        atual = conn.execute("SELECT COUNT(*) FROM lista_compras").fetchone()[0]
+        if atual + len(limpos) > LISTA_MAX_ITENS:
+            raise ErroValidacao(f"A lista passaria do máximo de {LISTA_MAX_ITENS} itens.")
+        conn.executemany(
+            "INSERT INTO lista_compras (nome, valor_unit, quantidade, subtotal) VALUES (?, ?, ?, ?)", limpos,
+        )
+    return lista_obter(user_id)
+
+
 def lista_remover(user_id: int, item_id) -> dict:
     iid = _inteiro(item_id, 1, 2 ** 53, "Item")
     with closing(_get_conn(user_id)) as conn, conn:
@@ -535,6 +559,7 @@ def _kbd_lista_vazia() -> InlineKeyboardMarkup:
             InlineKeyboardButton("✏️ Texto", callback_data="wallet_lista_add_texto"),
             InlineKeyboardButton("📷 Foto",  callback_data="wallet_lista_add_foto"),
         ],
+        [InlineKeyboardButton("🧾 Cupom fiscal", callback_data="wallet_lista_add_recibo")],
         [InlineKeyboardButton("◀️ Voltar", callback_data="carteira")],
     ])
 
@@ -545,6 +570,7 @@ def _kbd_lista_com_itens() -> InlineKeyboardMarkup:
             InlineKeyboardButton("✏️ Texto", callback_data="wallet_lista_add_texto"),
             InlineKeyboardButton("📷 Foto",  callback_data="wallet_lista_add_foto"),
         ],
+        [InlineKeyboardButton("🧾 Cupom fiscal", callback_data="wallet_lista_add_recibo")],
         [
             InlineKeyboardButton("🗑️ Remover item", callback_data="wallet_lista_remover"),
             InlineKeyboardButton("✅ Finalizar",     callback_data="wallet_lista_finalizar"),
@@ -568,6 +594,13 @@ def _kbd_confirmar_ocr() -> InlineKeyboardMarkup:
             InlineKeyboardButton("✅ Confirmar", callback_data="wallet_lista_confirma"),
             InlineKeyboardButton("✏️ Corrigir",  callback_data="wallet_lista_corrige"),
         ],
+        [InlineKeyboardButton("❌ Cancelar", callback_data="wallet_lista")],
+    ])
+
+
+def _kbd_confirmar_recibo() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Adicionar tudo", callback_data="wallet_recibo_confirma")],
         [InlineKeyboardButton("❌ Cancelar", callback_data="wallet_lista")],
     ])
 
@@ -803,6 +836,29 @@ async def handle_wallet_callback(query, context: ContextTypes.DEFAULT_TYPE) -> N
             "_(a IA lê o nome e o preço; você confere antes de adicionar)_",
             parse_mode="Markdown",
         )
+
+    elif data == "wallet_lista_add_recibo":
+        context.user_data["awaiting_command"] = "wallet_lista_recibo_foto"
+        await query.edit_message_text(
+            "🧾 *Envie a foto do cupom fiscal completo:*\n"
+            "_(a IA lê todos os itens; você confere antes de adicionar)_",
+            parse_mode="Markdown",
+        )
+
+    elif data == "wallet_recibo_confirma":
+        itens = context.user_data.pop("wallet_recibo_itens", None)
+        if not itens:
+            await query.answer("Dados do cupom não encontrados. Tente novamente.")
+            return
+        try:
+            lista_adicionar_lote(user_id, [
+                {"nome": it["nome"], "valor_unit": it["valor"], "quantidade": 1} for it in itens
+            ])
+        except ErroValidacao as e:
+            await query.edit_message_text(f"❌ {_esc(str(e))}", reply_markup=_kbd_lista_com_itens())
+            return
+        items = _lista_get(user_id)
+        await query.edit_message_text(_render_lista(items), reply_markup=_kbd_lista_mais(), parse_mode="Markdown")
 
     elif data == "wallet_lista_confirma":
         nome = context.user_data.get("wallet_ocr_nome")
@@ -1060,10 +1116,17 @@ async def handle_wallet_input(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def handle_wallet_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """Processa foto quando awaiting_command == 'wallet_lista_foto'. Retorna True se consumiu."""
-    if context.user_data.get("awaiting_command") != "wallet_lista_foto":
-        return False
+    """Despacha a foto recebida conforme o que está sendo aguardado. Retorna True se consumiu."""
+    awaiting = context.user_data.get("awaiting_command")
+    if awaiting == "wallet_lista_foto":
+        return await _handle_foto_etiqueta(update, context)
+    if awaiting == "wallet_lista_recibo_foto":
+        return await _handle_foto_recibo(update, context)
+    return False
 
+
+async def _handle_foto_etiqueta(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Lê uma foto de etiqueta/item único (awaiting_command == 'wallet_lista_foto')."""
     import leitor  # import tardio: o leitor importa este módulo
 
     async def manual(texto: str) -> bool:
@@ -1097,4 +1160,36 @@ async def handle_wallet_photo(update: Update, context: ContextTypes.DEFAULT_TYPE
         reply_markup=_kbd_confirmar_ocr(),
         parse_mode="Markdown",
     )
+    return True
+
+
+async def _handle_foto_recibo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Lê a foto de um cupom fiscal inteiro (awaiting_command == 'wallet_lista_recibo_foto')."""
+    import leitor  # import tardio: o leitor importa este módulo
+
+    msg = await update.message.reply_text("🔍 Lendo o cupom com IA...")
+    try:
+        photo_file = await update.message.photo[-1].get_file()
+        bruto = bytes(await photo_file.download_as_bytearray())
+        r = await leitor.ler_recibo_async(update.effective_user.id, bruto)
+    except leitor.ErroLeitura as e:
+        context.user_data["awaiting_command"] = None
+        await msg.edit_text(f"⚠️ {_esc(str(e))}", reply_markup=_kbd_lista_com_itens())
+        return True
+    except Exception:
+        context.user_data["awaiting_command"] = None
+        await msg.edit_text("❌ Não consegui processar a imagem do cupom.", reply_markup=_kbd_lista_com_itens())
+        return True
+
+    itens = r["itens"]
+    context.user_data["wallet_recibo_itens"] = itens
+    context.user_data["awaiting_command"] = None
+    total = round(sum(it["valor"] for it in itens), 2)
+    linhas = [f"🧾 *Encontrei {len(itens)} item(ns):*", ""]
+    linhas += [
+        f"• {_esc(it['nome'])} — {_fmt(it['valor'])}" + (" (por kg)" if it["por_kg"] else "")
+        for it in itens
+    ]
+    linhas += ["", f"💰 *Total: {_fmt(total)}*", "", "Adicionar todos à lista (1 un. cada)?"]
+    await msg.edit_text("\n".join(linhas), reply_markup=_kbd_confirmar_recibo(), parse_mode="Markdown")
     return True
