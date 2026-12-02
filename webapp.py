@@ -30,7 +30,7 @@ import agenda
 import leitor
 import relatorio
 import wallet
-from config import TOKEN, WEBAPP_HOST, WEBAPP_PORT, WEBAPP_URL
+from config import CARTEIRA_BOT_TOKEN, WEBAPP_HOST, WEBAPP_PORT, WEBAPP_URL
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +107,7 @@ def validate_init_data(init_data: str, token: str, max_age: int = INIT_DATA_MAX_
 
 def _autenticar_telegram(request: web.Request):
     """Autenticação de produção: só initData assinado. (Quem pode entrar é decidido depois.)"""
-    return validate_init_data(request.headers.get("X-Telegram-Init-Data", ""), TOKEN)
+    return validate_init_data(request.headers.get("X-Telegram-Init-Data", ""), CARTEIRA_BOT_TOKEN)
 
 
 # ─── Sessão liberada por PIN ──────────────────────────────────────────────────

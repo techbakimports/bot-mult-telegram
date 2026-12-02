@@ -2,7 +2,7 @@
 Bot Telegram - Arquivo Principal
 Executa o bot e registra todos os handlers
 """
-from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
+from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
@@ -11,7 +11,7 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
-from config import TOKEN, WEBAPP_URL
+from config import TOKEN, CARTEIRA_BOT_USERNAME
 from utils import is_authorized
 from handlers import status, whois_lookup, ping_site
 from tools import (
@@ -23,10 +23,7 @@ from tools import (
     converter_imagem,
 )
 from button_handler import button_handler, show_menu
-from wallet import handle_wallet_input, handle_wallet_photo
 from sorteio import sortear, handle_sorteio_input
-from webapp import start_webapp, stop_webapp
-from agenda import iniciar_agenda, parar_agenda, handle_recebido_callback
 
 
 # ❌ /cancelar
@@ -38,7 +35,7 @@ async def cancelar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if awaiting:
         context.user_data['awaiting_command'] = None
         for key in list(context.user_data.keys()):
-            if key.startswith(('wallet_', 'sort_')) and key != 'awaiting_command':
+            if key.startswith('sort_') and key != 'awaiting_command':
                 del context.user_data[key]
         await update.message.reply_text("✅ Operação cancelada.")
     else:
@@ -49,15 +46,22 @@ async def cancelar(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Comando inicial do bot"""
     if not is_authorized(update):
-        # Outras pessoas só enxergam a Carteira (Mini App); o acesso é decidido no login dela.
+        # Esse bot cuida só das ferramentas; a Carteira agora é um bot à parte.
         chat = update.effective_chat
-        if WEBAPP_URL and update.message and chat and chat.type == "private":
-            await update.message.reply_text(
-                "💰 Carteira de gastos\n\nToque no botão para entrar.",
-                reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("💰 Abrir Carteira", web_app=WebAppInfo(url=WEBAPP_URL))]]
-                ),
-            )
+        if update.message and chat and chat.type == "private":
+            if CARTEIRA_BOT_USERNAME:
+                await update.message.reply_text(
+                    "🔒 Esse bot agora cuida só das ferramentas (rede, imagem, áudio…).\n"
+                    "Pra carteira, use o botão abaixo.",
+                    reply_markup=InlineKeyboardMarkup(
+                        [[InlineKeyboardButton("💰 Abrir bot da Carteira", url=f"https://t.me/{CARTEIRA_BOT_USERNAME}")]]
+                    ),
+                )
+            else:
+                await update.message.reply_text(
+                    "🔒 Esse bot agora cuida só das ferramentas (rede, imagem, áudio…). "
+                    "A carteira foi pra outro bot."
+                )
         return
 
     # Criar os botões inline com todas as opções
@@ -67,10 +71,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("QR Code", callback_data="qrcode"), InlineKeyboardButton("Áudio", callback_data="audio")],
         [InlineKeyboardButton("Clima", callback_data="clima"), InlineKeyboardButton("Imagem", callback_data="imagem")],
         [InlineKeyboardButton("Converter Img", callback_data="conv_img")],
-        [InlineKeyboardButton("🎲 Sorteio", callback_data="sorteio"), InlineKeyboardButton("💰 Carteira", callback_data="carteira")],
+        [InlineKeyboardButton("🎲 Sorteio", callback_data="sorteio")],
     ]
-    if WEBAPP_URL:
-        keyboard.append([InlineKeyboardButton("📱 Carteira (app)", web_app=WebAppInfo(url=WEBAPP_URL))])
 
     reply_markup = InlineKeyboardMarkup(keyboard)
 
@@ -94,9 +96,6 @@ async def handle_input_message(update: Update, context: ContextTypes.DEFAULT_TYP
     msg_text = update.message.text.strip()
 
     try:
-        if await handle_wallet_input(update, context):
-            return
-
         if await handle_sorteio_input(update, context):
             return
 
@@ -116,33 +115,10 @@ async def handle_input_message(update: Update, context: ContextTypes.DEFAULT_TYP
         context.user_data['awaiting_command'] = None
 
 
-async def handle_photo_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Roteia fotos para o handler da wallet quando esperando a foto de um item (leitura por IA)."""
-    if not is_authorized(update):
-        return
-    await handle_wallet_photo(update, context)
-
-
-async def _iniciar_servicos(application):
-    await start_webapp(application)
-    await iniciar_agenda(application)
-
-
-async def _parar_servicos(application):
-    await parar_agenda(application)
-    await stop_webapp(application)
-
-
 # 🤖 Main
 def main():
     """Função principal que inicia o bot"""
-    app = (
-        ApplicationBuilder()
-        .token(TOKEN)
-        .post_init(_iniciar_servicos)     # Mini App (só com WEBAPP_URL) + agenda diária
-        .post_shutdown(_parar_servicos)
-        .build()
-    )
+    app = ApplicationBuilder().token(TOKEN).build()
 
     # Handlers dos comandos
     app.add_handler(CommandHandler("start", start))
@@ -160,11 +136,6 @@ def main():
 
     # Handler para capturar mensagens quando um comando está aguardando input
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_input_message))
-    app.add_handler(MessageHandler(filters.PHOTO, handle_photo_message))
-    
-    # Botão "Recebido" do aviso da agenda: vale para qualquer usuário com acesso (age só no próprio banco).
-    # Precisa vir ANTES do handler geral, que só atende o administrador.
-    app.add_handler(CallbackQueryHandler(handle_recebido_callback, pattern=r"^rec_[0-9]{1,15}(_[sn])?$"))
 
     # Handler dos botões inline
     app.add_handler(CallbackQueryHandler(button_handler))

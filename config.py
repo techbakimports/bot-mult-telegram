@@ -12,6 +12,10 @@ except ImportError:
 # Token do bot
 TOKEN = os.getenv("BOT_TOKEN")
 
+# Bot dedicado só à Carteira (Mini App). Sem ele, não dá pra subir main_carteira.py.
+CARTEIRA_BOT_TOKEN = os.getenv("CARTEIRA_BOT_TOKEN")
+CARTEIRA_BOT_USERNAME = os.getenv("CARTEIRA_BOT_USERNAME", "").strip()  # sem @, só pro /start do bot antigo indicar
+
 # ID do usuário autorizado
 AUTHORIZED_ID = 109787324
 
