@@ -9,8 +9,9 @@ try:
 except ImportError:
     pass
 
-# Token do bot da Carteira (Mini App)
-CARTEIRA_BOT_TOKEN = os.getenv("CARTEIRA_BOT_TOKEN")
+# Token do bot da Carteira (Mini App). Continua lendo BOT_TOKEN (nome de antes
+# da separação dos bots) porque o .env do servidor já usa essa variável.
+CARTEIRA_BOT_TOKEN = os.getenv("BOT_TOKEN")
 
 # ID do usuário autorizado
 AUTHORIZED_ID = 109787324

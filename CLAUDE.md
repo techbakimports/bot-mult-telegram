@@ -28,7 +28,7 @@ python main_carteira.py
 
 ## Variáveis de ambiente (.env)
 ```
-CARTEIRA_BOT_TOKEN=      # obrigatório
+BOT_TOKEN=               # obrigatório — token do bot da Carteira (nome mantido de antes da separação dos bots)
 GEMINI_API_KEY=          # usada por leitor.py (foto de etiqueta/cupom); sem ela cai no modo manual
 GEMINI_MODEL=            # opcional (padrão gemini-3.5-flash-lite); GEMINI_MODEL_RESERVA padrão gemini-3.1-flash-lite
 IA_LIMITE_DIA_USUARIO= / IA_LIMITE_DIA_GLOBAL=   # opcionais (padrão 30 e 300 leituras por dia)
