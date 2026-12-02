@@ -9,12 +9,8 @@ try:
 except ImportError:
     pass
 
-# Token do bot
-TOKEN = os.getenv("BOT_TOKEN")
-
-# Bot dedicado só à Carteira (Mini App). Sem ele, não dá pra subir main_carteira.py.
+# Token do bot da Carteira (Mini App)
 CARTEIRA_BOT_TOKEN = os.getenv("CARTEIRA_BOT_TOKEN")
-CARTEIRA_BOT_USERNAME = os.getenv("CARTEIRA_BOT_USERNAME", "").strip()  # sem @, só pro /start do bot antigo indicar
 
 # ID do usuário autorizado
 AUTHORIZED_ID = 109787324
@@ -36,10 +32,3 @@ TZ_NAME = os.getenv("TZ_NAME", "").strip()
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
 WEBAPP_HOST = os.getenv("WEBAPP_HOST", "127.0.0.1")
 WEBAPP_PORT = int(os.getenv("WEBAPP_PORT", "8002"))
-
-# Opcional: geração de imagens com DALL-E 3 (https://platform.openai.com/api-keys)
-# Sem chave, o bot usa Pollinations (gratuito, qualidade variável).
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-
-# Opcional: clima com OpenWeatherMap
-OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
