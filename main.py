@@ -17,10 +17,8 @@ from handlers import status, whois_lookup, ping_site
 from tools import (
     encurtar_url,
     gerar_qrcode,
-    baixar_media,
     process_audio,
     clima,
-    fazer_download,
     gerar_imagem,
     converter_imagem,
 )
@@ -66,9 +64,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [
         [InlineKeyboardButton("Status", callback_data="status"), InlineKeyboardButton("Whois", callback_data="whois")],
         [InlineKeyboardButton("Ping Site", callback_data="ping_site"), InlineKeyboardButton("Encurtar URL", callback_data="encurta")],
-        [InlineKeyboardButton("QR Code", callback_data="qrcode"), InlineKeyboardButton("Baixar", callback_data="baixar")],
-        [InlineKeyboardButton("Áudio", callback_data="audio"), InlineKeyboardButton("Clima", callback_data="clima")],
-        [InlineKeyboardButton("Imagem", callback_data="imagem"), InlineKeyboardButton("Converter Img", callback_data="conv_img")],
+        [InlineKeyboardButton("QR Code", callback_data="qrcode"), InlineKeyboardButton("Áudio", callback_data="audio")],
+        [InlineKeyboardButton("Clima", callback_data="clima"), InlineKeyboardButton("Imagem", callback_data="imagem")],
+        [InlineKeyboardButton("Converter Img", callback_data="conv_img")],
         [InlineKeyboardButton("🎲 Sorteio", callback_data="sorteio"), InlineKeyboardButton("💰 Carteira", callback_data="carteira")],
     ]
     if WEBAPP_URL:
@@ -102,30 +100,7 @@ async def handle_input_message(update: Update, context: ContextTypes.DEFAULT_TYP
         if await handle_sorteio_input(update, context):
             return
 
-        if awaiting_cmd == 'baixar':
-            # Baixar vídeo/áudio
-            context.user_data['download_url'] = msg_text
-            
-            # Mostrar menu de qualidades
-            keyboard = [
-                [InlineKeyboardButton("🎬 360p (Rápido)", callback_data="qual_360p")],
-                [InlineKeyboardButton("🎥 480p (Normal)", callback_data="qual_480p")],
-                [InlineKeyboardButton("🎞️ 720p (HD)", callback_data="qual_720p")],
-                [InlineKeyboardButton("🎵 Áudio MP3", callback_data="qual_audio")],
-                [InlineKeyboardButton("❌ Cancelar", callback_data="qual_cancel")]
-            ]
-            reply_markup = InlineKeyboardMarkup(keyboard)
-            await update.message.reply_text(
-                "📥 Escolha a qualidade desejada:\n\n"
-                "🎬 360p - Melhor velocidade\n"
-                "🎥 480p - Bom equilíbrio\n"
-                "🎞️ 720p - Melhor qualidade\n"
-                "🎵 Áudio - Apenas som em MP3",
-                reply_markup=reply_markup
-            )
-            context.user_data['awaiting_command'] = None
-        
-        elif awaiting_cmd == 'clima':
+        if awaiting_cmd == 'clima':
             # Buscar clima
             context.args = msg_text.split()
             await clima(update, context)
@@ -177,7 +152,6 @@ def main():
     app.add_handler(CommandHandler("ping_site", ping_site))
     app.add_handler(CommandHandler("encurta", encurtar_url))
     app.add_handler(CommandHandler("qrcode", gerar_qrcode))
-    app.add_handler(CommandHandler("baixar", baixar_media))
     app.add_handler(CommandHandler("audio", process_audio))
     app.add_handler(CommandHandler("clima", clima))
     app.add_handler(CommandHandler("imagem", gerar_imagem))

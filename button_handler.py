@@ -6,7 +6,6 @@ from telegram.ext import ContextTypes
 from config import WEBAPP_URL
 from utils import is_authorized
 from handlers import status
-from tools import fazer_download
 from wallet import handle_wallet_callback, show_wallet_menu
 from sorteio import handle_sorteio_callback
 import acesso
@@ -32,21 +31,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(text="Use: /encurta <url>\nEx: /encurta https://www.exemplo.com.br")
     elif query.data == "qrcode":
         await query.edit_message_text(text="Use: /qrcode <texto|url>\nEx: /qrcode https://t.me/seu_bot")
-    elif query.data == "baixar":
-        context.user_data['awaiting_command'] = 'baixar'
-        await query.edit_message_text(text="📨 Envie a URL do vídeo/áudio:")
-    elif query.data.startswith("qual_"):
-        # Callbacks de qualidade de download
-        if query.data == "qual_cancel":
-            await query.edit_message_text(text="❌ Download cancelado")
-        elif query.data == "qual_360p":
-            await fazer_download(update, context, "360p")
-        elif query.data == "qual_480p":
-            await fazer_download(update, context, "480p")
-        elif query.data == "qual_720p":
-            await fazer_download(update, context, "720p")
-        elif query.data == "qual_audio":
-            await fazer_download(update, context, "audio")
     elif query.data == "audio":
         await query.edit_message_text(text="Use: envie/resp: arquivo e /audio <convert|cut|volume|fadein|fadeout>\nEx: responda ao arquivo com /audio convert mp3")
 
@@ -108,9 +92,9 @@ async def show_menu(query):
     keyboard = [
         [InlineKeyboardButton("Status", callback_data="status"), InlineKeyboardButton("Whois", callback_data="whois")],
         [InlineKeyboardButton("Ping Site", callback_data="ping_site"), InlineKeyboardButton("Encurtar URL", callback_data="encurta")],
-        [InlineKeyboardButton("QR Code", callback_data="qrcode"), InlineKeyboardButton("Baixar", callback_data="baixar")],
-        [InlineKeyboardButton("Áudio", callback_data="audio"), InlineKeyboardButton("Clima", callback_data="clima")],
-        [InlineKeyboardButton("Imagem", callback_data="imagem"), InlineKeyboardButton("Converter Img", callback_data="conv_img")],
+        [InlineKeyboardButton("QR Code", callback_data="qrcode"), InlineKeyboardButton("Áudio", callback_data="audio")],
+        [InlineKeyboardButton("Clima", callback_data="clima"), InlineKeyboardButton("Imagem", callback_data="imagem")],
+        [InlineKeyboardButton("Converter Img", callback_data="conv_img")],
         [InlineKeyboardButton("🎲 Sorteio", callback_data="sorteio"), InlineKeyboardButton("💰 Carteira", callback_data="carteira")],
     ]
     if WEBAPP_URL:
