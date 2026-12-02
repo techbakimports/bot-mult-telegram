@@ -105,10 +105,12 @@
     <section id="aba-lista" class="aba" hidden>
       <h1 class="titulo">Lista de compras</h1>
       <button id="btn-foto" type="button" class="secundario cheio">📷 Ler etiqueta por foto</button>
-      <input id="foto-input" type="file" accept="image/*" capture="environment" hidden>
+      <button id="btn-foto-galeria" type="button" class="link-galeria">ou escolher da galeria</button>
+      <input id="foto-input" type="file" accept="image/*" hidden>
       <p id="foto-msg" class="previa foto-msg" role="status" aria-live="polite"></p>
       <button id="btn-foto-recibo" type="button" class="secundario cheio">🧾 Ler cupom fiscal (vários itens)</button>
-      <input id="foto-recibo-input" type="file" accept="image/*" capture="environment" hidden>
+      <button id="btn-foto-recibo-galeria" type="button" class="link-galeria">ou escolher da galeria</button>
+      <input id="foto-recibo-input" type="file" accept="image/*" hidden>
       <p id="recibo-msg" class="previa foto-msg" role="status" aria-live="polite"></p>
       <section id="bloco-recibo" class="bloco" hidden>
         <h2>Itens do cupom</h2>
@@ -298,6 +300,18 @@
     <button id="rec-soma" type="button" class="primario">Somar ao saldo</button>
     <button id="rec-nao" type="button" class="secundario">Só marcar como recebido</button>
     <button id="rec-cancela" type="button" class="secundario">Cancelar</button>
+  </div>
+</div>
+<div id="camera-modal" class="dialogo" hidden>
+  <div class="dialogo-card camera-card" role="dialog" aria-modal="true" aria-labelledby="camera-titulo">
+    <h2 id="camera-titulo">Tirar foto</h2>
+    <video id="camera-video" autoplay playsinline muted></video>
+    <canvas id="camera-canvas" hidden></canvas>
+    <p id="camera-erro" class="erro-txt" role="alert" hidden></p>
+    <div class="acoes">
+      <button id="camera-capturar" type="button" class="primario">📸 Capturar</button>
+      <button id="camera-cancelar" type="button" class="secundario">Cancelar</button>
+    </div>
   </div>
 </div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

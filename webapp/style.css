@@ -257,3 +257,11 @@ input.pin-input {
 .lista li.atrasada .sub { color: var(--ruim); }
 .tabs button { min-width: 0; }
 .tabs button span { font-size: .66rem; }
+
+/* ─── Câmera própria (Mini App) ──────────────────────────────────────────── */
+.link-galeria {
+  display: block; width: 100%; margin: 0 0 12px; padding: 4px; border: 0; background: none;
+  color: var(--destaque); font: inherit; font-size: .85rem; text-align: center; cursor: pointer;
+}
+.camera-card { padding: 14px; }
+#camera-video { width: 100%; max-height: 70vh; border-radius: 12px; background: #000; display: block; }

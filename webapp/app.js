@@ -711,6 +711,56 @@
       }).catch(falha);
   });
 
+  // ── Câmera própria ──────────────────────────────────────────────────────────
+  // O WebView do Telegram no Android ignora capture="environment" no <input type="file">
+  // e sempre abre a galeria (bug conhecido do Telegram). Pra garantir a câmera de verdade,
+  // abrimos o stream com getUserMedia e capturamos o frame num <canvas>.
+  var cameraStream = null, cameraDestino = null;
+
+  function abrirCamera(destino) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      (destino === 'recibo' ? $('foto-recibo-input') : $('foto-input')).click();
+      return;
+    }
+    cameraDestino = destino;
+    $('camera-erro').hidden = true;
+    $('camera-modal').hidden = false;
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }).then(function (stream) {
+      cameraStream = stream;
+      $('camera-video').srcObject = stream;
+    }).catch(function () {
+      $('camera-erro').textContent = 'Não consegui acessar a câmera. Use "escolher da galeria" abaixo do botão.';
+      $('camera-erro').hidden = false;
+    });
+  }
+
+  function fecharCamera() {
+    if (cameraStream) { cameraStream.getTracks().forEach(function (t) { t.stop(); }); cameraStream = null; }
+    $('camera-video').srcObject = null;
+    $('camera-modal').hidden = true;
+    cameraDestino = null;
+  }
+
+  $('camera-cancelar').addEventListener('click', fecharCamera);
+  $('camera-capturar').addEventListener('click', function () {
+    var video = $('camera-video');
+    if (!video.videoWidth) return;
+    var canvas = $('camera-canvas');
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob(function (blob) {
+      var destino = cameraDestino;
+      fecharCamera();
+      if (!blob) return;
+      if (destino === 'recibo') processarFotoRecibo(blob); else processarFotoEtiqueta(blob);
+    }, 'image/jpeg', 0.92);
+  });
+
+  // Libera a câmera se o app for pra segundo plano (ex.: troca de app, bloqueio automático)
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && cameraStream) fecharCamera();
+  });
+
   // ── Foto da etiqueta (leitura por IA no servidor) ──────────────────────────
   var LADO_FOTO = 1280;
 
@@ -740,11 +790,7 @@
     });
   }
 
-  $('btn-foto').addEventListener('click', function () { $('foto-input').click(); });
-  $('foto-input').addEventListener('change', function () {
-    var arquivo = this.files && this.files[0];
-    this.value = '';   // permite escolher a mesma foto de novo
-    if (!arquivo) return;
+  function processarFotoEtiqueta(arquivo) {
     var msg = $('foto-msg'), botao = $('btn-foto');
     msg.textContent = 'Lendo a etiqueta…';
     botao.disabled = true;
@@ -767,6 +813,14 @@
       msg.textContent = '';
       toast(e.status ? e.message : 'Não consegui abrir essa foto. Tente tirar de novo.', true);
     });
+  }
+
+  $('btn-foto').addEventListener('click', function () { abrirCamera('etiqueta'); });
+  $('btn-foto-galeria').addEventListener('click', function () { $('foto-input').click(); });
+  $('foto-input').addEventListener('change', function () {
+    var arquivo = this.files && this.files[0];
+    this.value = '';   // permite escolher a mesma foto de novo
+    if (arquivo) processarFotoEtiqueta(arquivo);
   });
 
   // ── Foto do cupom fiscal (vários itens numa foto só) ────────────────────────
@@ -825,11 +879,7 @@
     itensRecibo = [];
   }
 
-  $('btn-foto-recibo').addEventListener('click', function () { $('foto-recibo-input').click(); });
-  $('foto-recibo-input').addEventListener('change', function () {
-    var arquivo = this.files && this.files[0];
-    this.value = '';
-    if (!arquivo) return;
+  function processarFotoRecibo(arquivo) {
     var msg = $('recibo-msg'), botao = $('btn-foto-recibo');
     msg.textContent = 'Lendo o cupom…';
     botao.disabled = true;
@@ -845,6 +895,14 @@
       msg.textContent = '';
       toast(e.status ? e.message : 'Não consegui abrir essa foto. Tente tirar de novo.', true);
     });
+  }
+
+  $('btn-foto-recibo').addEventListener('click', function () { abrirCamera('recibo'); });
+  $('btn-foto-recibo-galeria').addEventListener('click', function () { $('foto-recibo-input').click(); });
+  $('foto-recibo-input').addEventListener('change', function () {
+    var arquivo = this.files && this.files[0];
+    this.value = '';
+    if (arquivo) processarFotoRecibo(arquivo);
   });
 
   $('btn-recibo-adicionar').addEventListener('click', function () {
