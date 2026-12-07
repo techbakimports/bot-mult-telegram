@@ -727,7 +727,11 @@
     $('camera-modal').hidden = false;
     navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }).then(function (stream) {
       cameraStream = stream;
-      $('camera-video').srcObject = stream;
+      var video = $('camera-video');
+      video.srcObject = stream;
+      // autoplay sozinho falha silenciosamente (tela preta) em alguns WebViews
+      // (ex.: Telegram Android) quando o srcObject é atribuído depois do atributo já lido.
+      video.play().catch(function () {});
     }).catch(function () {
       $('camera-erro').textContent = 'Não consegui acessar a câmera. Use "escolher da galeria" abaixo do botão.';
       $('camera-erro').hidden = false;
