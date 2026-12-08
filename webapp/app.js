@@ -13,6 +13,7 @@
   };
   var COR_PADRAO = '#64748b';
   var MOEDA = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+  var DOLAR = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'USD' });
   var LIMITE_LISTA = 30;
   var SELOS = { pendente: 'Pendente', ativo: 'Ativo', negado: 'Recusado' };
 
@@ -41,6 +42,7 @@
   function limpar(e) { while (e.firstChild) e.removeChild(e.firstChild); }
   function cor(chave) { return CORES[chave] || COR_PADRAO; }
   function moeda(v) { return MOEDA.format(v); }
+  function dolar(v) { return DOLAR.format(v); }
 
   // ── Comunicação com o servidor ─────────────────────────────────────────────
   function api(metodo, caminho, corpo) {
@@ -1069,17 +1071,17 @@
       ? 'Atualizado em ' + new Date(d.atualizado_em).toLocaleString('pt-BR')
       : 'Ainda não sincronizado. Toque em "Atualizar agora".';
     $('inv-total').textContent = moeda(d.total_geral || 0);
-    $('inv-eua').textContent = moeda((d.carteira_eua || {}).total || 0);
+    $('inv-eua').textContent = dolar((d.carteira_eua || {}).total || 0);
     $('inv-brasil').textContent = moeda((d.carteira_brasil || {}).total || 0);
     $('inv-cripto').textContent = moeda((d.carteira_cripto || {}).total || 0);
-    $('inv-dividendos').textContent = moeda((d.dividendos_eua || {}).total || 0);
-    $('inv-imposto').textContent = moeda((d.imposto_eua || {}).total || 0);
-    desenharPortfolio('inv-lista-eua', d.portfolio_eua || []);
-    desenharPortfolio('inv-lista-brasil', d.portfolio_brasil || []);
+    $('inv-dividendos').textContent = dolar((d.dividendos_eua || {}).total || 0);
+    $('inv-imposto').textContent = dolar((d.imposto_eua || {}).total || 0);
+    desenharPortfolio('inv-lista-eua', d.portfolio_eua || [], dolar);
+    desenharPortfolio('inv-lista-brasil', d.portfolio_brasil || [], moeda);
     desenharCripto('inv-lista-cripto', d.cripto || []);
   }
 
-  function desenharPortfolio(idLista, itens) {
+  function desenharPortfolio(idLista, itens, formatar) {
     var ul = $(idLista);
     limpar(ul);
     if (!itens.length) { ul.appendChild(h('li', 'vazio', 'Sem dados.')); return; }
@@ -1089,7 +1091,7 @@
       info.appendChild(h('span', 'cat', it.ativo));
       info.appendChild(h('span', 'sub', [it.tipo, it.segmento].filter(Boolean).join(' · ')));
       li.appendChild(info);
-      li.appendChild(h('span', 'val', moeda(it.total)));
+      li.appendChild(h('span', 'val', formatar(it.total)));
       li.appendChild(h('span', 'pct', (it.pct * 100).toFixed(1) + '%'));
       ul.appendChild(li);
     });
