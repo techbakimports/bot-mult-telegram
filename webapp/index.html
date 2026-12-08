@@ -283,6 +283,47 @@
       </section>
       <p id="conta-quem" class="rodape"></p>
     </section>
+
+    <!-- Investimentos (admin): resumo sincronizado de uma planilha no OneDrive -->
+    <section id="aba-investimentos" class="aba" hidden>
+      <h1 class="titulo">Investimentos</h1>
+
+      <div id="inv-desconectado" class="bloco" hidden>
+        <h2>Conectar ao OneDrive</h2>
+        <p class="sub-texto">Sincroniza esta aba com a sua planilha de investimentos no OneDrive. Você só precisa autorizar uma vez.</p>
+        <button id="inv-conectar" type="button" class="primario cheio">🔗 Conectar ao OneDrive</button>
+      </div>
+
+      <div id="inv-sem-config" class="bloco" hidden>
+        <p class="sub-texto">O servidor ainda não tem as credenciais do OneDrive configuradas (ONEDRIVE_CLIENT_ID/SECRET no .env).</p>
+      </div>
+
+      <div id="inv-conteudo" hidden>
+        <div class="cards">
+          <div class="card"><span class="rotulo">Total geral</span><strong id="inv-total">—</strong></div>
+          <div class="card"><span class="rotulo">Carteira EUA (US$)</span><strong id="inv-eua">—</strong></div>
+          <div class="card"><span class="rotulo">Carteira Brasil (R$)</span><strong id="inv-brasil">—</strong></div>
+          <div class="card"><span class="rotulo">Carteira Cripto (R$)</span><strong id="inv-cripto">—</strong></div>
+          <div class="card"><span class="rotulo">Dividendos EUA</span><strong id="inv-dividendos">—</strong></div>
+          <div class="card"><span class="rotulo">Imposto pago (EUA)</span><strong id="inv-imposto">—</strong></div>
+        </div>
+        <p id="inv-atualizado" class="sub-texto"></p>
+        <button id="inv-atualizar" type="button" class="secundario cheio">🔄 Atualizar agora</button>
+
+        <section class="bloco">
+          <h2>Portfólio EUA</h2>
+          <ul id="inv-lista-eua" class="lista"></ul>
+        </section>
+        <section class="bloco">
+          <h2>Portfólio Brasil</h2>
+          <ul id="inv-lista-brasil" class="lista"></ul>
+        </section>
+        <section class="bloco">
+          <h2>Cripto &amp; NFT</h2>
+          <ul id="inv-lista-cripto" class="lista"></ul>
+        </section>
+      </div>
+    </section>
   </div>
 </main>
 
@@ -292,6 +333,7 @@
   <button type="button" data-aba="lista">🛒<span>Lista</span></button>
   <button type="button" data-aba="agenda">📅<span>Agenda</span></button>
   <button type="button" data-aba="conta">⚙️<span>Conta</span></button>
+  <button id="nav-investimentos" type="button" data-aba="investimentos" hidden>📈<span>Investimentos</span></button>
 </nav>
 <div id="dialogo-rec" class="dialogo" hidden>
   <div class="dialogo-card" role="dialog" aria-modal="true" aria-labelledby="dialogo-titulo">

@@ -34,6 +34,7 @@ wheels/
 .env
 .env.local
 BOT_TOKEN
+onedrive_token.json
 
 # Dados locais do bot (SQLite por usuário)
 gastos/

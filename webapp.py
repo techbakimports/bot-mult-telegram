@@ -28,6 +28,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebAp
 import acesso
 import agenda
 import leitor
+import onedrive
 import relatorio
 import wallet
 from config import CARTEIRA_BOT_TOKEN, WEBAPP_HOST, WEBAPP_PORT, WEBAPP_URL
@@ -283,9 +284,51 @@ async def notificar_liberado(bot, user_id: int) -> None:
         logger.info("Não foi possível avisar o usuário %s da liberação (talvez nunca iniciou o bot)", user_id)
 
 
+# ─── Investimentos / OneDrive (admin) ──────────────────────────────────────────
+# Estado OAuth é só de setup (um admin, uma vez): guardar em memória do processo basta.
+
+_oauth_states: dict = {}       # state -> expira_em (CSRF de uso único)
+_OAUTH_STATE_TTL = 10 * 60
+
+
+def _gerar_state() -> str:
+    agora = time.time()
+    for s, exp in list(_oauth_states.items()):
+        if exp < agora:
+            _oauth_states.pop(s, None)
+    estado = secrets.token_urlsafe(24)
+    _oauth_states[estado] = agora + _OAUTH_STATE_TTL
+    return estado
+
+
+def _pagina_oauth(mensagem: str) -> web.Response:
+    corpo = f"<!doctype html><meta charset=utf-8><title>Carteira</title><body>{mensagem}</body>"
+    return web.Response(text=corpo, content_type="text/html", headers=_HEADERS_SEGURANCA)
+
+
+async def onedrive_callback(request: web.Request) -> web.Response:
+    """Redirect da Microsoft depois do login — sem initData, autenticado só pelo `state`."""
+    estado = request.query.get("state", "")
+    valido = _oauth_states.pop(estado, None)
+    if not estado or valido is None or valido < time.time():
+        return _pagina_oauth("⚠️ Link expirado ou inválido. Volte ao Mini App e toque em Conectar de novo.")
+    erro = request.query.get("error")
+    if erro:
+        return _pagina_oauth(f"⚠️ A Microsoft recusou a conexão ({erro}). Tente de novo.")
+    code = request.query.get("code", "")
+    if not code:
+        return _pagina_oauth("⚠️ Resposta inválida da Microsoft.")
+    try:
+        await _bg(onedrive.trocar_codigo, code)
+    except Exception:
+        logger.exception("Falha ao trocar o code do OneDrive por token")
+        return _pagina_oauth("⚠️ Não consegui concluir a conexão. Tente de novo.")
+    return _pagina_oauth("✅ Conectado! Pode fechar essa aba e voltar pro Mini App.")
+
+
 # ─── Aplicação ────────────────────────────────────────────────────────────────
 
-def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
+def build_app(authenticate=_autenticar_telegram, bot=None, investimentos=None) -> web.Application:
     """Monta a aplicação. `authenticate(request)` devolve o dict do usuário Telegram ou None."""
 
     async def servir_arquivo(request: web.Request) -> web.Response:
@@ -608,10 +651,37 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
             raise _Requisicao("Ação inválida.")
         return _json(await _painel())
 
+    # ── Investimentos (admin) ───────────────────────────────────────────────
+
+    @_rota("admin")
+    async def investimentos_obter(request, user, st, pin):
+        return _json(request.app["investimentos"])
+
+    @_rota("admin")
+    async def investimentos_sincronizar(request, user, st, pin):
+        dados = await onedrive.sincronizar()
+        if dados is None:
+            return _erro("onedrive_erro", "Não foi possível sincronizar agora. Tente de novo em instantes.", 502)
+        cache = request.app["investimentos"]
+        cache.clear()
+        cache.update(dados)
+        return _json(cache)
+
+    @_rota("admin")
+    async def onedrive_estado(request, user, st, pin):
+        return _json({"configurado": onedrive.configurado(), "conectado": onedrive.conectado()})
+
+    @_rota("admin")
+    async def onedrive_conectar(request, user, st, pin):
+        if not onedrive.configurado():
+            raise _Requisicao("OneDrive ainda não configurado no servidor.")
+        return _json({"url": onedrive.url_autorizacao(_gerar_state())})
+
     # O teto do servidor comporta a foto; os corpos JSON continuam limitados a CORPO_MAX_BYTES em _corpo()
     app = web.Application(client_max_size=leitor.ENTRADA_MAX_BYTES + 4096)
     app["authenticate"] = authenticate
     app["bot"] = bot
+    app["investimentos"] = investimentos if investimentos is not None else {}
 
     for caminho in _ARQUIVOS:
         app.router.add_get(caminho, servir_arquivo)
@@ -651,6 +721,11 @@ def build_app(authenticate=_autenticar_telegram, bot=None) -> web.Application:
     r.add_post("/api/admin/cadastro", cadastro_alternar)
     r.add_post("/api/admin/usuarios", usuarios_adicionar)
     r.add_post("/api/admin/usuarios/{id}/{acao}", usuarios_acao)
+    r.add_get("/api/investimentos", investimentos_obter)
+    r.add_post("/api/admin/investimentos/sincronizar", investimentos_sincronizar)
+    r.add_get("/api/admin/onedrive/estado", onedrive_estado)
+    r.add_get("/api/admin/onedrive/conectar", onedrive_conectar)
+    r.add_get("/oauth/onedrive/callback", onedrive_callback)
     return app
 
 
@@ -661,7 +736,10 @@ async def start_webapp(application) -> None:
     if not WEBAPP_URL:
         return
     try:
-        runner = web.AppRunner(build_app(bot=application.bot), access_log=None)
+        runner = web.AppRunner(
+            build_app(bot=application.bot, investimentos=application.bot_data.setdefault("investimentos_cache", {})),
+            access_log=None,
+        )
         await runner.setup()
         await web.TCPSite(runner, WEBAPP_HOST, WEBAPP_PORT).start()
         application.bot_data["webapp_runner"] = runner

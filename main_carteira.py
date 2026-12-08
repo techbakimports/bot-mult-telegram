@@ -12,6 +12,7 @@ from telegram.ext import (
     CallbackQueryHandler,
 )
 import acesso
+import onedrive
 from config import CARTEIRA_BOT_TOKEN, WEBAPP_URL
 from utils import is_authorized
 from webapp import start_webapp, stop_webapp, notificar_liberado
@@ -63,9 +64,11 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def _iniciar_servicos(application):
     await start_webapp(application)
     await iniciar_agenda(application)
+    await onedrive.iniciar_sync_investimentos(application)
 
 
 async def _parar_servicos(application):
+    await onedrive.parar_sync_investimentos(application)
     await parar_agenda(application)
     await stop_webapp(application)
 

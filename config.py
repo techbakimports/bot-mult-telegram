@@ -33,3 +33,10 @@ TZ_NAME = os.getenv("TZ_NAME", "").strip()
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
 WEBAPP_HOST = os.getenv("WEBAPP_HOST", "127.0.0.1")
 WEBAPP_PORT = int(os.getenv("WEBAPP_PORT", "8002"))
+
+# Aba "Investimentos" (admin): sincroniza com uma planilha no OneDrive via Microsoft Graph.
+# Sem ONEDRIVE_CLIENT_ID/SECRET a aba fica desligada. ONEDRIVE_TENANT "consumers" = conta pessoal.
+ONEDRIVE_CLIENT_ID = os.getenv("ONEDRIVE_CLIENT_ID", "").strip()
+ONEDRIVE_CLIENT_SECRET = os.getenv("ONEDRIVE_CLIENT_SECRET", "").strip()
+ONEDRIVE_TENANT = os.getenv("ONEDRIVE_TENANT", "consumers").strip()
+ONEDRIVE_FILE_PATH = os.getenv("ONEDRIVE_FILE_PATH", "").strip()

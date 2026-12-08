@@ -1,7 +1,7 @@
 # bot (Telegram) — Carteira
 
 ## Objetivo
-Bot Telegram da Carteira de gastos (`main_carteira.py`, token `CARTEIRA_BOT_TOKEN`): multiusuário, usado só pelo Mini App (sem menu por texto no chat) — saldo, gastos, lista de compras com leitura de etiqueta/cupom fiscal por IA, agenda (dívidas a receber, contas fixas), relatório em PDF.
+Bot Telegram da Carteira de gastos (`main_carteira.py`, token `CARTEIRA_BOT_TOKEN`): multiusuário, usado só pelo Mini App (sem menu por texto no chat) — saldo, gastos, lista de compras com leitura de etiqueta/cupom fiscal por IA, agenda (dívidas a receber, contas fixas), relatório em PDF, aba "Investimentos" (só admin, só leitura) sincronizada de uma planilha no OneDrive.
 
 As ferramentas que antes viviam nesse mesmo bot (rede, imagem, áudio, clima, sorteio) saíram pra branch `ferramentas` — preservadas lá pra, no futuro, virarem um projeto separado. Não fazem mais parte da `main`.
 
@@ -35,6 +35,9 @@ IA_LIMITE_DIA_USUARIO= / IA_LIMITE_DIA_GLOBAL=   # opcionais (padrão 30 e 300 l
 TZ_NAME=                 # opcional (ex.: America/Manaus) — fuso do aviso diário da agenda
 WEBAPP_URL=              # endereço HTTPS público do Mini App (Caddy na frente); sem ela o Mini App não sobe
 WEBAPP_HOST= / WEBAPP_PORT=   # opcionais (padrão 127.0.0.1:8002)
+ONEDRIVE_CLIENT_ID= / ONEDRIVE_CLIENT_SECRET=   # app registration no Azure/Microsoft; sem eles a aba Investimentos fica desligada
+ONEDRIVE_TENANT=         # opcional (padrão "consumers" = conta pessoal)
+ONEDRIVE_FILE_PATH=      # caminho da planilha dentro do OneDrive, ex.: /Planilhas/Dinheiro/Investimentos_Pro.xlsx
 ```
 
 Em `config.py`:
@@ -52,6 +55,7 @@ AUTHORIZED_ID=109787324   # ID do administrador (hardcoded)
 - `acesso.py` — controle de quem pode entrar (admin + usuários liberados/cadastro livre)
 - `leitor.py` — foto de etiqueta/cupom -> itens via Gemini (validação, limite diário, modelos configuráveis)
 - `relatorio.py` — gera o PDF do relatório mensal
+- `onedrive.py` — OAuth + sincronização (só leitura) da aba "Investimentos" com uma planilha no OneDrive via Microsoft Graph; token em `onedrive_token.json` (não committado)
 - `webapp/` — HTML/CSS/JS do Mini App
 - `gastos/` — banco SQLite por usuário (`<user_id>.db`)
 

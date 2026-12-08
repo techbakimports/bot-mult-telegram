@@ -79,6 +79,7 @@ button:focus-visible { outline: 2px solid var(--destaque); outline-offset: 2px; 
 .lista .cat { font-size: .95rem; }
 .lista .desc { font-size: .8rem; color: var(--suave); overflow-wrap: anywhere; }
 .lista .val { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+.lista .pct { color: var(--suave); font-size: .8rem; width: 2.6em; text-align: right; flex: none; padding-top: 2px; }
 .vazio { color: var(--suave); text-align: center; padding: 12px 0; margin: 0; }
 
 .recibo-item { align-items: center; flex-wrap: wrap; }

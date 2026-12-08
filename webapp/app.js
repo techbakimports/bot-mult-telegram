@@ -315,6 +315,7 @@
     construirChips('chips-final', 'catFinal');
     construirChips('chips-fixa', 'catFixa');
     $('bloco-admin').hidden = !me.admin;
+    $('nav-investimentos').hidden = !me.admin;
     $('conta-quem').textContent = (me.nome ? me.nome + ' · ' : '') + 'ID ' + me.id + (me.admin ? ' · administrador' : '');
     $('gasto-data').value = dataLocal(new Date());
     $('gasto-data').max = dataLocal(new Date());
@@ -334,7 +335,7 @@
   // ── Abas ───────────────────────────────────────────────────────────────────
   function mudarAba(nome) {
     estado.aba = nome;
-    ['resumo', 'lancar', 'lista', 'agenda', 'conta'].forEach(function (a) { $('aba-' + a).hidden = (a !== nome); });
+    ['resumo', 'lancar', 'lista', 'agenda', 'conta', 'investimentos'].forEach(function (a) { $('aba-' + a).hidden = (a !== nome); });
     var botoes = document.querySelectorAll('#tabs button');
     for (var i = 0; i < botoes.length; i++) {
       botoes[i].classList.toggle('ativa', botoes[i].dataset.aba === nome);
@@ -346,6 +347,7 @@
     if (nome === 'lista') carregarLista();
     if (nome === 'agenda') carregarAgenda();
     if (nome === 'conta') carregarConta();
+    if (nome === 'investimentos') carregarInvestimentos();
   }
 
   document.querySelectorAll('#tabs button').forEach(function (b) {
@@ -1049,6 +1051,74 @@
         desenharUsuarios(r);
         toast('Acesso liberado.', false);
       }).catch(falha);
+  });
+
+  // ── Investimentos (admin): sincronizado do OneDrive ────────────────────────
+  function carregarInvestimentos() {
+    api('GET', '/api/admin/onedrive/estado').then(function (st) {
+      $('inv-sem-config').hidden = st.configurado;
+      $('inv-desconectado').hidden = !st.configurado || st.conectado;
+      $('inv-conteudo').hidden = !st.conectado;
+      if (st.conectado) api('GET', '/api/investimentos').then(desenharInvestimentos).catch(falha);
+    }).catch(falha);
+  }
+
+  function desenharInvestimentos(d) {
+    d = d || {};
+    $('inv-atualizado').textContent = d.atualizado_em
+      ? 'Atualizado em ' + new Date(d.atualizado_em).toLocaleString('pt-BR')
+      : 'Ainda não sincronizado. Toque em "Atualizar agora".';
+    $('inv-total').textContent = moeda(d.total_geral || 0);
+    $('inv-eua').textContent = moeda((d.carteira_eua || {}).total || 0);
+    $('inv-brasil').textContent = moeda((d.carteira_brasil || {}).total || 0);
+    $('inv-cripto').textContent = moeda((d.carteira_cripto || {}).total || 0);
+    $('inv-dividendos').textContent = moeda((d.dividendos_eua || {}).total || 0);
+    $('inv-imposto').textContent = moeda((d.imposto_eua || {}).total || 0);
+    desenharPortfolio('inv-lista-eua', d.portfolio_eua || []);
+    desenharPortfolio('inv-lista-brasil', d.portfolio_brasil || []);
+    desenharCripto('inv-lista-cripto', d.cripto || []);
+  }
+
+  function desenharPortfolio(idLista, itens) {
+    var ul = $(idLista);
+    limpar(ul);
+    if (!itens.length) { ul.appendChild(h('li', 'vazio', 'Sem dados.')); return; }
+    itens.forEach(function (it) {
+      var li = h('li');
+      var info = h('span', 'info');
+      info.appendChild(h('span', 'cat', it.ativo));
+      info.appendChild(h('span', 'sub', [it.tipo, it.segmento].filter(Boolean).join(' · ')));
+      li.appendChild(info);
+      li.appendChild(h('span', 'val', moeda(it.total)));
+      li.appendChild(h('span', 'pct', (it.pct * 100).toFixed(1) + '%'));
+      ul.appendChild(li);
+    });
+  }
+
+  function desenharCripto(idLista, itens) {
+    var ul = $(idLista);
+    limpar(ul);
+    if (!itens.length) { ul.appendChild(h('li', 'vazio', 'Sem dados.')); return; }
+    itens.forEach(function (it) {
+      var li = h('li');
+      var info = h('span', 'info');
+      info.appendChild(h('span', 'cat', it.ativo));
+      info.appendChild(h('span', 'sub', it.nome + ' · lucro ' + moeda(it.lucro)));
+      li.appendChild(info);
+      li.appendChild(h('span', 'val', moeda(it.atual)));
+      ul.appendChild(li);
+    });
+  }
+
+  $('inv-conectar').addEventListener('click', function () {
+    enviar($('inv-conectar'), api('GET', '/api/admin/onedrive/conectar')).then(function (r) {
+      if (tg && tg.openLink) tg.openLink(r.url); else window.open(r.url, '_blank');
+    }).catch(falha);
+  });
+
+  $('inv-atualizar').addEventListener('click', function () {
+    enviar($('inv-atualizar'), api('POST', '/api/admin/investimentos/sincronizar', {}))
+      .then(desenharInvestimentos).catch(falha);
   });
 
   // ── Agenda: a receber e contas fixas ───────────────────────────────────────
