@@ -8,14 +8,17 @@ depois de autorizar uma vez (via /oauth/onedrive/callback em webapp.py), o refre
 fica em onedrive_token.json (nunca committado) e a sincronização roda sozinha.
 """
 import asyncio
+import io
 import json
 import logging
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
 import requests
+from openpyxl import load_workbook
 
 from config import (
     ONEDRIVE_CLIENT_ID,
@@ -36,7 +39,6 @@ REDIRECT_URI = f"{WEBAPP_URL}/oauth/onedrive/callback"
 
 SYNC_INTERVALO_MIN = 15   # intervalo entre sincronizações automáticas
 TIMEOUT_S = 20
-ABAS = ("Dashboard", "Portfólio EUA", "Portfólio Brasil", "Cripto & NFT")
 
 
 def configurado() -> bool:
@@ -75,7 +77,9 @@ def _carregar_token():
 def _salvar_token(dados: dict) -> None:
     dados = dict(dados)
     dados["obtido_em"] = time.time()
-    TOKEN_FILE.write_text(json.dumps(dados), encoding="utf-8")
+    fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(dados, f)
 
 
 def trocar_codigo(code: str) -> None:
@@ -116,35 +120,41 @@ def _access_token() -> str:
     return dados["access_token"]
 
 
-# ─── Leitura da planilha (Graph já devolve os valores calculados, sem fórmula) ─
+# ─── Leitura da planilha ───────────────────────────────────────────────────────
+# A API de workbook do Graph recusa esta planilha (501 unsupportedWorkbook), então o
+# arquivo é baixado inteiro e lido com openpyxl, usando os valores que o Excel desktop
+# grava no próprio arquivo a cada salvamento.
 
-def _ler_aba(aba: str) -> list:
-    url = (f"{GRAPH_URL}/me/drive/root:{ONEDRIVE_FILE_PATH}:"
-           f"/workbook/worksheets('{aba}')/usedRange(valuesOnly=true)")
+def _baixar_planilha():
+    url = f"{GRAPH_URL}/me/drive/root:{ONEDRIVE_FILE_PATH}:/content"
     resp = requests.get(url, headers={"Authorization": f"Bearer {_access_token()}"}, timeout=TIMEOUT_S)
     resp.raise_for_status()
-    return resp.json().get("values", [])
+    return load_workbook(io.BytesIO(resp.content), data_only=True)
 
 
 def _num(v, default: float = 0.0) -> float:
     return float(v) if isinstance(v, (int, float)) else default
 
 
-def _tabela(linhas: list) -> list:
-    """Acha o cabeçalho pela coluna 'Ativo' e lê as linhas seguintes até acabar ou bater 'TOTAL'."""
-    cab_i = next((i for i, l in enumerate(linhas) if l and l[0] == "Ativo"), None)
-    if cab_i is None:
-        return []
-    cab = linhas[cab_i]
-    itens = []
-    for linha in linhas[cab_i + 1:]:
-        if not linha or not linha[0] or linha[0] == "TOTAL":
-            break
-        itens.append({cab[i]: linha[i] for i in range(min(len(cab), len(linha)))})
-    return itens
+def _tabela(ws) -> list:
+    """Acha o cabeçalho pela célula 'Ativo' e lê as linhas seguintes até acabar ou bater 'TOTAL'."""
+    linhas = list(ws.iter_rows(values_only=True))
+    for i, linha in enumerate(linhas):
+        if "Ativo" not in linha:
+            continue
+        c0 = linha.index("Ativo")
+        cab = linha[c0:]
+        itens = []
+        for resto in linhas[i + 1:]:
+            resto = resto[c0:]
+            if not resto or not resto[0] or resto[0] == "TOTAL":
+                break
+            itens.append(dict(zip(cab, resto)))
+        return itens
+    return []
 
 
-def _ativos(linhas: list, col_total: str, col_pct: str) -> list:
+def _ativos(ws, col_total: str, col_pct: str) -> list:
     return [
         {
             "ativo": it.get("Ativo", ""),
@@ -153,11 +163,11 @@ def _ativos(linhas: list, col_total: str, col_pct: str) -> list:
             "total": _num(it.get(col_total)),
             "pct": _num(it.get(col_pct)),
         }
-        for it in _tabela(linhas)
+        for it in _tabela(ws)
     ]
 
 
-def _cripto(linhas: list) -> list:
+def _cripto(ws) -> list:
     return [
         {
             "ativo": it.get("Ativo", ""),
@@ -167,30 +177,30 @@ def _cripto(linhas: list) -> list:
             "lucro": _num(it.get("Lucro/Prej. (R$)")),
             "rentabilidade": _num(it.get("Rentabilidade")),
         }
-        for it in _tabela(linhas)
+        for it in _tabela(ws)
     ]
 
 
-def _dashboard(linhas: list) -> dict:
+def _dashboard(ws) -> dict:
     """Números fixos do card-resumo (planilha não tem uma tabela aqui, só rótulo+valor espalhados)."""
-    def cel(r, c):
-        return linhas[r][c] if r < len(linhas) and c < len(linhas[r]) else None
+    def item(cel_valor, cel_desc):
+        return {"total": _num(ws[cel_valor].value), "descricao": ws[cel_desc].value or ""}
     return {
-        "total_geral": _num(cel(4, 0)),
-        "carteira_eua": {"total": _num(cel(4, 2)), "descricao": cel(5, 2) or ""},
-        "carteira_brasil": {"total": _num(cel(8, 0)), "descricao": cel(9, 0) or ""},
-        "dividendos_eua": {"total": _num(cel(8, 2)), "descricao": cel(9, 2) or ""},
-        "carteira_cripto": {"total": _num(cel(12, 0)), "descricao": cel(13, 0) or ""},
-        "imposto_eua": {"total": _num(cel(12, 2)), "descricao": cel(13, 2) or ""},
+        "total_geral": _num(ws["B6"].value),
+        "carteira_eua": item("D6", "D7"),
+        "carteira_brasil": item("B10", "B11"),
+        "dividendos_eua": item("D10", "D11"),
+        "carteira_cripto": item("B14", "B15"),
+        "imposto_eua": item("D14", "D15"),
     }
 
 
 def _sincronizar() -> dict:
-    valores = {aba: _ler_aba(aba) for aba in ABAS}
-    dados = _dashboard(valores["Dashboard"])
-    dados["portfolio_eua"] = _ativos(valores["Portfólio EUA"], "Total Invest. (US$)", "% Portfólio")
-    dados["portfolio_brasil"] = _ativos(valores["Portfólio Brasil"], "Total Invest. (R$)", "% Portfólio")
-    dados["cripto"] = _cripto(valores["Cripto & NFT"])
+    wb = _baixar_planilha()
+    dados = _dashboard(wb["Dashboard"])
+    dados["portfolio_eua"] = _ativos(wb["Portfólio EUA"], "Total Invest. (US$)", "% Portfólio")
+    dados["portfolio_brasil"] = _ativos(wb["Portfólio Brasil"], "Total Invest. (R$)", "% Portfólio")
+    dados["cripto"] = _cripto(wb["Cripto & NFT"])
     dados["atualizado_em"] = datetime.now(timezone.utc).isoformat()
     return dados
 
