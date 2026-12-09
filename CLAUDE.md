@@ -1,7 +1,7 @@
 # bot (Telegram) — Carteira
 
 ## Objetivo
-Bot Telegram da Carteira de gastos (`main_carteira.py`, token `CARTEIRA_BOT_TOKEN`): multiusuário, usado só pelo Mini App (sem menu por texto no chat) — saldo, gastos, lista de compras com leitura de etiqueta/cupom fiscal por IA, agenda (dívidas a receber, contas fixas), relatório em PDF, aba "Investimentos" (só admin, só leitura) sincronizada de uma planilha no OneDrive.
+Bot Telegram da Carteira de gastos (`main_carteira.py`, token `CARTEIRA_BOT_TOKEN`): multiusuário, usado só pelo Mini App (sem menu por texto no chat) — saldo, gastos, lista de compras com leitura de etiqueta/cupom fiscal por IA, agenda (dívidas a receber, contas fixas), relatório em PDF, aba "Investimentos" (só admin) sincronizada de uma planilha no OneDrive: lê os totais, lança compras (EUA/Brasil) e dividendos direto na planilha e mostra o histórico (compras, vendas, dividendos) com filtros por tipo, mercado, papel e período.
 
 As ferramentas que antes viviam nesse mesmo bot (rede, imagem, áudio, clima, sorteio) saíram pra branch `ferramentas` — preservadas lá pra, no futuro, virarem um projeto separado. Não fazem mais parte da `main`.
 
@@ -55,7 +55,10 @@ AUTHORIZED_ID=109787324   # ID do administrador (hardcoded)
 - `acesso.py` — controle de quem pode entrar (admin + usuários liberados/cadastro livre)
 - `leitor.py` — foto de etiqueta/cupom -> itens via Gemini (validação, limite diário, modelos configuráveis)
 - `relatorio.py` — gera o PDF do relatório mensal
-- `onedrive.py` — OAuth + sincronização (só leitura) da aba "Investimentos" com uma planilha no OneDrive via Microsoft Graph; token em `onedrive_token.json` (não committado)
+- `onedrive.py` — OAuth + leitura e escrita da planilha de investimentos no OneDrive pela API de workbook do Graph (Excel Online: quem grava é o próprio Excel, nunca editar o .xlsx por fora — já quebrou a planilha); token em `onedrive_token.json` (não committado). Escrever exige a permissão `Files.ReadWrite` (`pode_gravar()`); renovar o token não pode pedir `scope`
+- `lancamentos.py` — valida e grava compras (Trans_EUA, Trans_BR) e dividendos (Div_EUA) na planilha, com dólar PTAX de venda do Banco Central, uma gravação por vez e "desfazer o último" (log em `lancamentos_log.json`, não committado). Depois de gravar, lê os totais novos **dentro da mesma sessão** (leitura fora dela pode vir de antes da gravação por alguns segundos)
+- `historico.py` — lê as abas "Trans EUA", "Trans Brasil", "Dividendos EUA" e "Vendas EUA" (`onedrive.ler_abas`, com o mesmo plano B de baixar o arquivo) e junta compras, vendas e dividendos numa lista só, do mais recente para o mais antigo; os filtros ficam na tela (`webapp/app.js`). Lê as colunas **por posição** a partir do cabeçalho — a aba de dividendos tem um resumo ao lado com cabeçalhos repetidos ("Ativo", "Imposto"), e ler por nome pegaria a tabela errada. A venda vem de Trans EUA (a preço médio) e é enriquecida com o valor real da aba Vendas EUA. A rota `GET /api/admin/investimentos/historico` guarda a leitura por 2 min e descarta ao gravar ou sincronizar. Cripto não entra (a planilha não tem tabela de movimentos dela)
+- `dev_webapp.py` — pré-visualização local do Mini App com dados falsos (planilha em memória no lugar do OneDrive; não toca `gastos/` nem o OneDrive)
 - `webapp/` — HTML/CSS/JS do Mini App
 - `gastos/` — banco SQLite por usuário (`<user_id>.db`)
 

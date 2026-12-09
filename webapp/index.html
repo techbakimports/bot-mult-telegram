@@ -315,8 +315,107 @@
         <p id="inv-atualizado" class="sub-texto"></p>
         <button id="inv-atualizar" type="button" class="secundario cheio">🔄 Atualizar agora</button>
 
+        <button id="inv-novo" type="button" class="primario cheio" hidden>➕ Novo lançamento</button>
+        <button id="inv-historico-abrir" type="button" class="secundario cheio">📜 Histórico de compras e proventos</button>
+        <section id="inv-historico" class="bloco form" hidden>
+          <div class="painel-topo">
+            <h2>Histórico</h2>
+            <button id="hi-fechar" type="button" class="secundario">Fechar</button>
+          </div>
+          <fieldset>
+            <legend>Tipo</legend>
+            <div id="hi-chips-tipo" class="chips" role="radiogroup" aria-label="Tipo de movimento"></div>
+          </fieldset>
+          <fieldset>
+            <legend>Mercado</legend>
+            <div id="hi-chips-mercado" class="chips" role="radiogroup" aria-label="Mercado"></div>
+          </fieldset>
+          <div class="campos-linha">
+            <label>Papel
+              <select id="hi-ativo"></select>
+            </label>
+            <label>Período
+              <select id="hi-periodo"></select>
+            </label>
+          </div>
+          <div id="hi-datas" class="campos-linha" hidden>
+            <label>De
+              <input id="hi-de" type="date" min="2000-01-01">
+            </label>
+            <label>Até
+              <input id="hi-ate" type="date" min="2000-01-01">
+            </label>
+          </div>
+          <p id="hi-estado" class="sub-texto" aria-live="polite"></p>
+          <ul id="hi-resumo" class="lista resumo"></ul>
+          <ul id="hi-lista" class="lista"></ul>
+          <button id="hi-mais" type="button" class="mais" hidden>Mostrar mais</button>
+        </section>
+        <form id="form-lancamento" class="bloco form" hidden autocomplete="off" novalidate>
+          <h2>Novo lançamento</h2>
+          <fieldset>
+            <legend>Tipo</legend>
+            <div id="chips-lanc" class="chips" role="radiogroup" aria-label="Tipo de lançamento"></div>
+          </fieldset>
+          <label>Ativo
+            <input id="lc-ativo" type="text" maxlength="12" list="lc-ativos" autocapitalize="characters" placeholder="Ex.: VICI">
+            <datalist id="lc-ativos"></datalist>
+          </label>
+          <div class="campos-linha">
+            <label id="lc-classe-rotulo">Tipo do ativo
+              <input id="lc-classe" type="text" maxlength="12" list="lc-classes" autocapitalize="characters" placeholder="Ex.: REIT">
+              <datalist id="lc-classes"></datalist>
+            </label>
+            <label>Segmento
+              <input id="lc-segmento" type="text" maxlength="40" list="lc-segmentos" placeholder="Ex.: Cassino">
+              <datalist id="lc-segmentos"></datalist>
+            </label>
+          </div>
+          <label>Data
+            <input id="lc-data" type="date" min="2000-01-01">
+          </label>
+          <div id="lc-compra" class="form">
+            <div class="campos-linha">
+              <label>Preço <span id="lc-moeda-preco" class="opcional"></span>
+                <input id="lc-preco" type="text" inputmode="decimal" placeholder="0,00" maxlength="16">
+              </label>
+              <label>Quantidade
+                <input id="lc-qtd" type="text" inputmode="decimal" placeholder="0" maxlength="16">
+              </label>
+            </div>
+            <div class="campos-linha">
+              <label><span>Total <span class="opcional">(calculado)</span></span>
+                <input id="lc-total" type="text" inputmode="decimal" placeholder="0,00" maxlength="16">
+              </label>
+              <label id="lc-dolar-rotulo"><span>Dólar (R$) <span class="opcional">(Banco Central)</span></span>
+                <input id="lc-dolar" type="text" inputmode="decimal" placeholder="buscando…" maxlength="10">
+              </label>
+            </div>
+          </div>
+          <div id="lc-dividendo-box" class="campos-linha" hidden>
+            <label>Dividendo (US$)
+              <input id="lc-dividendo" type="text" inputmode="decimal" placeholder="0,00" maxlength="16">
+            </label>
+            <label>Imposto (US$)
+              <input id="lc-imposto" type="text" inputmode="decimal" placeholder="0,00" maxlength="16">
+            </label>
+          </div>
+          <p id="lc-previa" class="previa"></p>
+          <div class="acoes">
+            <button type="submit" class="primario">Lançar</button>
+            <button id="lc-cancelar" type="button" class="secundario">Cancelar</button>
+          </div>
+        </form>
+        <section id="inv-ultimo" class="bloco" hidden>
+          <h2>Último lançamento</h2>
+          <p id="inv-ultimo-resumo" class="sub-texto"></p>
+          <ul id="inv-ultimo-avisos" class="lista"></ul>
+          <button id="inv-desfazer" type="button" class="secundario cheio">↩ Desfazer este lançamento</button>
+        </section>
+
         <section class="bloco">
           <h2>Portfólio EUA</h2>
+          <p class="sub-texto">Toque em um papel para ver todas as compras dele.</p>
           <ul id="inv-lista-eua" class="lista"></ul>
         </section>
         <section class="bloco">

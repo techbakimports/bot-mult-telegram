@@ -162,11 +162,13 @@ class _Grade:
         return None
 
 
-def _ler_excel_online() -> dict:
+def _ler_excel_online(sessao: str = None, nomes: tuple = ABAS) -> dict:
     base = f"{GRAPH_URL}/me/drive/root:{ONEDRIVE_FILE_PATH}:/workbook/worksheets"
     headers = {"Authorization": f"Bearer {_access_token()}"}
+    if sessao:   # lendo dentro da sessão de gravação, enxerga o que acabou de ser gravado
+        headers["workbook-session-id"] = sessao
     abas = {}
-    for nome in ABAS:
+    for nome in nomes:
         url = f"{base}('{quote(nome, safe='')}')/usedRange(valuesOnly=true)"
         resp = requests.get(url, headers=headers, timeout=TIMEOUT_EXCEL_S)
         resp.raise_for_status()
@@ -177,21 +179,28 @@ def _ler_excel_online() -> dict:
     return abas
 
 
-def _ler_arquivo() -> dict:
+def _ler_arquivo(nomes: tuple = ABAS) -> dict:
     url = f"{GRAPH_URL}/me/drive/root:{ONEDRIVE_FILE_PATH}:/content"
     resp = requests.get(url, headers={"Authorization": f"Bearer {_access_token()}"}, timeout=TIMEOUT_S)
     resp.raise_for_status()
     wb = load_workbook(io.BytesIO(resp.content), data_only=True)
     # sem limites, iter_rows começa em A1
-    return {nome: _Grade(wb[nome].iter_rows(values_only=True)) for nome in ABAS}
+    return {nome: _Grade(wb[nome].iter_rows(values_only=True)) for nome in nomes}
 
 
-def _ler_planilha() -> dict:
+def _ler_planilha(sessao: str = None, nomes: tuple = ABAS) -> dict:
+    if sessao:   # sem plano B: o arquivo baixado ainda não teria o que acabou de ser gravado
+        return _ler_excel_online(sessao, nomes)
     try:
-        return _ler_excel_online()
+        return _ler_excel_online(None, nomes)
     except Exception:
         logger.warning("Excel Online não leu a planilha; usando os valores gravados no arquivo", exc_info=True)
-        return _ler_arquivo()
+        return _ler_arquivo(nomes)
+
+
+def ler_abas(nomes) -> dict:
+    """Valores de outras abas da planilha ({nome: _Grade}), com o mesmo plano B do resumo."""
+    return _ler_planilha(None, tuple(nomes))
 
 
 def _num(v, default: float = 0.0) -> float:
@@ -263,8 +272,9 @@ def _dashboard(grade: _Grade) -> dict:
     }
 
 
-def _sincronizar() -> dict:
-    abas = _ler_planilha()
+def ler_dados(sessao: str = None) -> dict:
+    """Dados do Mini App lidos da planilha; com sessao, dentro da sessão de gravação."""
+    abas = _ler_planilha(sessao)
     dados = _dashboard(abas["Dashboard"])
     dados["portfolio_eua"] = _ativos(
         abas["Portfólio EUA"], "Total Invest. (US$)", "% Portfólio", "Preço Médio (US$)", "Dólar Médio (R$)"
@@ -282,7 +292,7 @@ async def sincronizar():
     if not configurado() or not conectado():
         return None
     try:
-        return await asyncio.get_running_loop().run_in_executor(None, _sincronizar)
+        return await asyncio.get_running_loop().run_in_executor(None, ler_dados)
     except Exception:
         logger.exception("Falha ao sincronizar investimentos com o OneDrive")
         return None

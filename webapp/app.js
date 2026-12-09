@@ -1062,12 +1062,17 @@
       $('inv-desconectado').hidden = !st.configurado || st.conectado;
       $('inv-conteudo').hidden = !st.conectado;
       $('inv-reautorizar').hidden = !st.conectado || st.pode_gravar;
+      $('inv-novo').hidden = !st.pode_gravar || !$('form-lancamento').hidden;
+      if (!st.pode_gravar) $('form-lancamento').hidden = true;
       if (st.conectado) api('GET', '/api/investimentos').then(desenharInvestimentos).catch(falha);
+      if (st.conectado && !$('inv-historico').hidden) carregarHistorico();   // voltou à aba com o histórico aberto
     }).catch(falha);
   }
 
   function desenharInvestimentos(d) {
     d = d || {};
+    estado.inv = d;
+    mostrarUltimoLancamento(d.ultimo_lancamento);
     $('inv-atualizado').textContent = d.atualizado_em
       ? 'Atualizado em ' + new Date(d.atualizado_em).toLocaleString('pt-BR')
       : 'Ainda não sincronizado. Toque em "Atualizar agora".';
@@ -1077,23 +1082,33 @@
     $('inv-cripto').textContent = moeda((d.carteira_cripto || {}).total || 0);
     $('inv-dividendos').textContent = dolar((d.dividendos_eua || {}).total || 0);
     $('inv-imposto').textContent = dolar((d.imposto_eua || {}).total || 0);
-    desenharPortfolio('inv-lista-eua', d.portfolio_eua || [], dolar);
-    desenharPortfolio('inv-lista-brasil', d.portfolio_brasil || [], moeda);
+    desenharPortfolio('inv-lista-eua', d.portfolio_eua || [], dolar, 'EUA');
+    desenharPortfolio('inv-lista-brasil', d.portfolio_brasil || [], moeda, 'BR');
     desenharCripto('inv-lista-cripto', d.cripto || []);
   }
 
-  function desenharPortfolio(idLista, itens, formatar) {
+  // Cada papel abre o histórico filtrado por ele (compras, datas, valores)
+  function desenharPortfolio(idLista, itens, formatar, mercado) {
     var ul = $(idLista);
     limpar(ul);
     if (!itens.length) { ul.appendChild(h('li', 'vazio', 'Sem dados.')); return; }
     itens.forEach(function (it) {
-      var li = h('li');
+      var li = h('li', 'clicavel');
+      li.tabIndex = 0;
+      li.setAttribute('role', 'button');
+      li.setAttribute('aria-label', 'Ver o histórico de ' + it.ativo);
       var info = h('span', 'info');
       info.appendChild(h('span', 'cat', it.ativo));
       info.appendChild(h('span', 'sub', [it.tipo, it.segmento].filter(Boolean).join(' · ')));
+      if (it.qtd > 0) info.appendChild(h('span', 'sub', enxuto(it.qtd, 8) + ' un. · preço médio ' + formatar(it.preco_medio)));
       li.appendChild(info);
       li.appendChild(h('span', 'val', formatar(it.total)));
       li.appendChild(h('span', 'pct', (it.pct * 100).toFixed(1) + '%'));
+      var abrir = function () { abrirHistorico({ mercado: mercado, ativo: String(it.ativo).toUpperCase() }); };
+      li.addEventListener('click', abrir);
+      li.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); abrir(); }
+      });
       ul.appendChild(li);
     });
   }
@@ -1121,10 +1136,530 @@
   $('inv-conectar').addEventListener('click', function () { conectarOneDrive($('inv-conectar')); });
   $('inv-reautorizar-btn').addEventListener('click', function () { conectarOneDrive($('inv-reautorizar-btn')); });
 
+  // Autorização feita no navegador: ao voltar para o app (ou ao atualizar), confere de novo o estado
+  // da conexão. Sem isso, o aviso "Autorizar gravação" só sumia ao trocar de aba.
+  function conexaoPendente() { return !$('inv-reautorizar').hidden || !$('inv-desconectado').hidden; }
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && estado.aba === 'investimentos' && conexaoPendente()) carregarInvestimentos();
+  });
+
   $('inv-atualizar').addEventListener('click', function () {
     enviar($('inv-atualizar'), api('POST', '/api/admin/investimentos/sincronizar', {}))
-      .then(desenharInvestimentos).catch(falha);
+      .then(function (d) {
+        desenharInvestimentos(d);
+        if (conexaoPendente()) carregarInvestimentos();
+        if (!$('inv-historico').hidden) carregarHistorico();
+      }).catch(falha);
   });
+
+  // ── Lançamentos (admin): o servidor grava na planilha do OneDrive ──────────
+  var TIPOS_LANC = [
+    { chave: 'compra_eua', rotulo: 'Compra EUA' },
+    { chave: 'compra_br', rotulo: 'Compra Brasil' },
+    { chave: 'dividendo_eua', rotulo: 'Dividendo EUA' }
+  ];
+  estado.lanc = { tipo: null, totalManual: false, dolarManual: false, reqDolar: 0, dolarDia: '' };
+  estado.inv = {};
+  estado.avisosLanc = null;     // {id, itens}: avisos do último lançamento (só nesta sessão da tela)
+
+  // Aceita "74,9158", "0.81676228", "1.299,90" (até 8 casas). Devolve número ou null.
+  function parseNumero(txt, zeroOk) {
+    var t = String(txt || '').replace(/R\$|US\$/gi, '').replace(/\s/g, '');
+    if (!t) return null;
+    if (t.indexOf(',') >= 0) t = t.replace(/\./g, '').replace(',', '.');
+    else if ((t.match(/\./g) || []).length > 1) t = t.replace(/\./g, '');
+    if (!/^\d+(\.\d{1,8})?$/.test(t)) return null;
+    var v = parseFloat(t);
+    return (isFinite(v) && (v > 0 || (zeroOk && v === 0))) ? v : null;
+  }
+  function numeroBr(v, casas) { return v.toFixed(casas).replace('.', ','); }
+
+  function familiaLanc() { return estado.lanc.tipo === 'compra_br' ? 'br' : 'eua'; }
+  function ativosDoTipo() {
+    var d = estado.inv || {};
+    return (familiaLanc() === 'br' ? d.portfolio_brasil : d.portfolio_eua) || [];
+  }
+
+  function preencherLista(idLista, valores) {
+    var dl = $(idLista), vistos = {};
+    limpar(dl);
+    valores.forEach(function (v) {
+      if (!v || vistos[v]) return;
+      vistos[v] = true;
+      var o = document.createElement('option');
+      o.value = v;
+      dl.appendChild(o);
+    });
+  }
+
+  function atualizarListasLanc() {
+    var itens = ativosDoTipo();
+    preencherLista('lc-ativos', itens.map(function (a) { return a.ativo; }));
+    preencherLista('lc-classes', familiaLanc() === 'br' ? ['FII', 'AÇÃO']
+      : ['REIT', 'BOND', 'ETF'].concat(itens.map(function (a) { return a.tipo; })));
+    preencherLista('lc-segmentos', itens.map(function (a) { return a.segmento; }));
+  }
+
+  // Ativo que já está no Portfólio: tipo e segmento vêm dele (o que o usuário digitou fica)
+  function preencherDoAtivo() {
+    var t = $('lc-ativo').value.trim().toUpperCase();
+    var it = ativosDoTipo().filter(function (a) { return String(a.ativo).toUpperCase() === t; })[0];
+    [['lc-classe', it && it.tipo], ['lc-segmento', it && it.segmento]].forEach(function (par) {
+      var el = $(par[0]);
+      if (par[1] && (!el.value || el.dataset.auto)) { el.value = par[1]; el.dataset.auto = '1'; }
+      else if (!par[1] && el.dataset.auto) { el.value = ''; delete el.dataset.auto; }
+    });
+  }
+
+  function buscarDolarLanc() {
+    var L = estado.lanc, data = $('lc-data').value, campo = $('lc-dolar');
+    if (L.tipo !== 'compra_eua' || !data || L.dolarManual) return;
+    var id = ++L.reqDolar;
+    campo.value = ''; campo.placeholder = 'buscando…'; L.dolarDia = '';
+    api('GET', '/api/admin/investimentos/ptax?data=' + encodeURIComponent(data)).then(function (r) {
+      if (id !== L.reqDolar || L.dolarManual) return;
+      campo.value = numeroBr(r.dolar, 4);
+      L.dolarDia = r.data_usada;
+      previaLanc();
+    }).catch(function () {
+      if (id !== L.reqDolar) return;
+      campo.placeholder = 'digite o dólar';
+    });
+  }
+
+  function recalcularTotalLanc() {
+    if (estado.lanc.totalManual) return;
+    var p = parseNumero($('lc-preco').value), q = parseNumero($('lc-qtd').value);
+    $('lc-total').value = (p !== null && q !== null) ? numeroBr(Math.round(p * q * 100) / 100, 2) : '';
+  }
+
+  function previaLanc() {
+    var L = estado.lanc, p = $('lc-previa'), ativo = $('lc-ativo').value.trim().toUpperCase();
+    p.textContent = '';
+    if (!L.tipo || !ativo) return;
+    var fmt = L.tipo === 'compra_br' ? moeda : dolar;
+    if (L.tipo === 'dividendo_eua') {
+      var div = parseNumero($('lc-dividendo').value), imp = parseNumero($('lc-imposto').value || '0', true);
+      if (div === null || imp === null) return;
+      p.textContent = ativo + ': dividendo ' + dolar(div) + ', imposto ' + dolar(imp) + ' (líquido ' + dolar(Math.max(div - imp, 0)) + ')';
+      return;
+    }
+    var preco = parseNumero($('lc-preco').value), qtd = parseNumero($('lc-qtd').value);
+    if (preco === null || qtd === null) return;
+    var total = parseNumero($('lc-total').value) || Math.round(preco * qtd * 100) / 100;
+    var texto = qtd + ' × ' + ativo + ' a ' + fmt(preco) + ' = ' + fmt(total);
+    var dol = parseNumero($('lc-dolar').value);
+    if (L.tipo === 'compra_eua' && dol !== null) {
+      texto += ' · dólar R$ ' + numeroBr(dol, 4) + ' (≈ ' + moeda(total * dol) + ')';
+      var data = $('lc-data').value;
+      if (L.dolarDia && data && L.dolarDia !== data) texto += ' · cotação de ' + dataBr(L.dolarDia);
+    }
+    p.textContent = texto;
+  }
+
+  function selecionarTipoLanc(chave) {
+    var L = estado.lanc, antes = L.tipo ? familiaLanc() : null;
+    L.tipo = chave;
+    var botoes = $('chips-lanc').querySelectorAll('button');
+    for (var i = 0; i < botoes.length; i++) {
+      botoes[i].setAttribute('aria-checked', TIPOS_LANC[i].chave === chave ? 'true' : 'false');
+    }
+    var div = chave === 'dividendo_eua', eua = chave === 'compra_eua';
+    $('lc-compra').hidden = div;
+    $('lc-dividendo-box').hidden = !div;
+    $('lc-classe-rotulo').hidden = div;
+    $('lc-dolar-rotulo').hidden = !eua;
+    $('lc-moeda-preco').textContent = chave === 'compra_br' ? '(R$)' : '(US$)';
+    if (antes && antes !== familiaLanc()) {   // EUA <-> Brasil: tipo e segmento de um não servem no outro
+      ['lc-classe', 'lc-segmento'].forEach(function (id) { $(id).value = ''; delete $(id).dataset.auto; });
+    }
+    atualizarListasLanc();
+    preencherDoAtivo();
+    if (eua) buscarDolarLanc();
+    previaLanc();
+  }
+
+  function construirChipsLanc() {
+    var box = $('chips-lanc');
+    limpar(box);
+    TIPOS_LANC.forEach(function (t) {
+      var b = h('button', '', t.rotulo);
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', 'false');
+      b.addEventListener('click', function () { selecionarTipoLanc(t.chave); });
+      box.appendChild(b);
+    });
+  }
+  construirChipsLanc();
+
+  function limparFormLanc() {
+    ['lc-ativo', 'lc-classe', 'lc-segmento', 'lc-preco', 'lc-qtd', 'lc-total', 'lc-dolar', 'lc-dividendo', 'lc-imposto']
+      .forEach(function (id) { $(id).value = ''; delete $(id).dataset.auto; marcarInvalido($(id), false); });
+    estado.lanc.totalManual = false; estado.lanc.dolarManual = false; estado.lanc.dolarDia = '';
+    $('lc-data').value = dataLocal(new Date());
+    $('lc-previa').textContent = '';
+  }
+
+  function fecharFormLanc() {
+    $('form-lancamento').hidden = true;
+    $('inv-novo').hidden = false;
+  }
+
+  $('inv-novo').addEventListener('click', function () {
+    limparFormLanc();
+    $('form-lancamento').hidden = false;
+    $('inv-novo').hidden = true;
+    selecionarTipoLanc(estado.lanc.tipo || 'compra_eua');
+    $('lc-ativo').focus();
+  });
+  $('lc-cancelar').addEventListener('click', fecharFormLanc);
+
+  $('lc-ativo').addEventListener('input', function () { this.value = this.value.toUpperCase(); preencherDoAtivo(); previaLanc(); });
+  $('lc-classe').addEventListener('input', function () { delete this.dataset.auto; this.value = this.value.toUpperCase(); });
+  $('lc-segmento').addEventListener('input', function () { delete this.dataset.auto; });
+  $('lc-data').addEventListener('change', function () { buscarDolarLanc(); previaLanc(); });
+  ['lc-preco', 'lc-qtd'].forEach(function (id) {
+    $(id).addEventListener('input', function () { recalcularTotalLanc(); previaLanc(); });
+  });
+  $('lc-total').addEventListener('input', function () { estado.lanc.totalManual = this.value.trim() !== ''; previaLanc(); });
+  $('lc-dolar').addEventListener('input', function () {
+    estado.lanc.dolarManual = this.value.trim() !== '';
+    if (!estado.lanc.dolarManual) buscarDolarLanc();
+    previaLanc();
+  });
+  ['lc-dividendo', 'lc-imposto'].forEach(function (id) { $(id).addEventListener('input', previaLanc); });
+
+  // Último lançamento (o que o "Desfazer" desfaz) e os avisos que a gravação devolveu
+  function mostrarUltimoLancamento(u) {
+    $('inv-ultimo').hidden = !u;
+    if (!u) return;
+    $('inv-ultimo-resumo').textContent = u.resumo;
+    var ul = $('inv-ultimo-avisos');
+    limpar(ul);
+    var av = estado.avisosLanc && estado.avisosLanc.id === u.id ? estado.avisosLanc.itens : [];
+    av.forEach(function (a) { ul.appendChild(h('li', '', '⚠️ ' + a)); });
+  }
+
+  $('form-lancamento').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var L = estado.lanc, tipo = L.tipo, div = tipo === 'dividendo_eua';
+    if (!tipo) { toast('Escolha o tipo de lançamento.', true); return; }
+    var corpo = { tipo: tipo, ativo: $('lc-ativo').value.trim(), segmento: $('lc-segmento').value.trim(), data: $('lc-data').value };
+    var erro = null, erroEl = null;
+    function exigir(el, ok, msg) { marcarInvalido(el, !ok); if (!ok && !erro) { erro = msg; erroEl = el; } }
+    exigir($('lc-ativo'), !!corpo.ativo, 'Informe o ativo.');
+    if (!div) {
+      corpo.classe = $('lc-classe').value.trim();
+      exigir($('lc-classe'), !!corpo.classe, 'Informe o tipo do ativo.');
+    }
+    exigir($('lc-segmento'), !!corpo.segmento, 'Informe o segmento.');
+    exigir($('lc-data'), !!corpo.data, 'Informe a data.');
+    if (div) {
+      corpo.dividendo = parseNumero($('lc-dividendo').value);
+      corpo.imposto = parseNumero($('lc-imposto').value || '0', true);
+      exigir($('lc-dividendo'), corpo.dividendo !== null, 'Informe o dividendo no formato 2,95.');
+      exigir($('lc-imposto'), corpo.imposto !== null, 'Imposto inválido (use 0 se não houve).');
+    } else {
+      corpo.preco = parseNumero($('lc-preco').value);
+      corpo.qtd = parseNumero($('lc-qtd').value);
+      exigir($('lc-preco'), corpo.preco !== null, 'Informe o preço.');
+      exigir($('lc-qtd'), corpo.qtd !== null, 'Informe a quantidade.');
+      if ($('lc-total').value.trim()) {
+        corpo.total = parseNumero($('lc-total').value);
+        exigir($('lc-total'), corpo.total !== null, 'Total inválido.');
+      }
+      if (tipo === 'compra_eua' && $('lc-dolar').value.trim()) {
+        corpo.dolar = parseNumero($('lc-dolar').value);
+        exigir($('lc-dolar'), corpo.dolar !== null, 'Dólar inválido.');
+      }
+    }
+    if (erro) { toast(erro, true); erroEl.focus(); return; }
+    var botao = ev.submitter || this.querySelector('button[type=submit]'), rotulo = botao.textContent;
+    botao.textContent = 'Gravando na planilha…';
+    enviar(botao, api('POST', '/api/admin/investimentos/lancar', corpo)).then(function (r) {
+      botao.textContent = rotulo;
+      var u = r.investimentos.ultimo_lancamento;
+      estado.avisosLanc = u ? { id: u.id, itens: r.avisos || [] } : null;
+      fecharFormLanc();
+      desenharInvestimentos(r.investimentos);
+      if (!$('inv-historico').hidden) carregarHistorico();
+      toast('Lançado na planilha.', false);
+    }).catch(function (e) { botao.textContent = rotulo; falha(e); });
+  });
+
+  $('inv-desfazer').addEventListener('click', function () {
+    var u = (estado.inv || {}).ultimo_lancamento;
+    if (!u) return;
+    confirmar('Desfazer: ' + u.resumo + '?', function () {
+      enviar($('inv-desfazer'), api('POST', '/api/admin/investimentos/desfazer', {})).then(function (r) {
+        estado.avisosLanc = null;
+        desenharInvestimentos(r.investimentos);
+        if (!$('inv-historico').hidden) carregarHistorico();
+        toast('Lançamento desfeito.', false);
+      }).catch(falha);
+    });
+  });
+
+  // ── Histórico (admin): compras, vendas e dividendos lidos da planilha, com filtros ──────────
+  // O servidor manda todos os registros (algumas centenas); tipo, mercado, papel e período filtram aqui.
+  var TIPOS_HIST = [
+    { chave: 'todos', rotulo: 'Todos' }, { chave: 'compra', rotulo: 'Compras' },
+    { chave: 'venda', rotulo: 'Vendas' }, { chave: 'dividendo', rotulo: 'Dividendos' }
+  ];
+  var MERCADOS_HIST = [
+    { chave: 'todos', rotulo: 'Todos' }, { chave: 'EUA', rotulo: 'EUA' }, { chave: 'BR', rotulo: 'Brasil' }
+  ];
+  var ROTULO_TIPO_HIST = { compra: 'Compra', venda: 'Venda', dividendo: 'Dividendo' };
+  var PASSO_HIST = 40;
+  estado.hist = {
+    linhas: null, atualizado: '', tipo: 'todos', mercado: 'todos', ativo: '', extra: '',
+    periodo: 'tudo', de: '', ate: '', limite: PASSO_HIST, req: 0
+  };
+
+  // 8 casas no máximo, sem zeros sobrando: 4,80738285 / 2 / 0,5
+  function enxuto(v, casas) { return Number(v).toLocaleString('pt-BR', { maximumFractionDigits: casas }); }
+  function comSinal(v, fmt) { return (v > 0 ? '+' : v < 0 ? '−' : '') + fmt(Math.abs(v)); }
+
+  function marcarChipsHist() {
+    [['hi-chips-tipo', 'tipo'], ['hi-chips-mercado', 'mercado']].forEach(function (par) {
+      var bs = $(par[0]).querySelectorAll('button');
+      for (var i = 0; i < bs.length; i++) {
+        bs[i].setAttribute('aria-checked', bs[i].dataset.chave === estado.hist[par[1]] ? 'true' : 'false');
+      }
+    });
+  }
+
+  function construirChipsHist(idBox, opcoes, campo) {
+    var box = $(idBox);
+    limpar(box);
+    opcoes.forEach(function (o) {
+      var b = h('button', '', o.rotulo);
+      b.type = 'button';
+      b.dataset.chave = o.chave;
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', 'false');
+      b.addEventListener('click', function () {
+        var H = estado.hist;
+        H[campo] = o.chave; H.extra = ''; H.limite = PASSO_HIST;
+        if (campo === 'mercado') preencherAtivosHist();
+        marcarChipsHist();
+        desenharHistorico();
+      });
+      box.appendChild(b);
+    });
+  }
+  construirChipsHist('hi-chips-tipo', TIPOS_HIST, 'tipo');
+  construirChipsHist('hi-chips-mercado', MERCADOS_HIST, 'mercado');
+
+  function opcaoSelect(valor, rotulo) {
+    var o = document.createElement('option');
+    o.value = valor;
+    o.textContent = rotulo;
+    return o;
+  }
+
+  // Papéis que aparecem no histórico do mercado escolhido; `extra` entra mesmo sem movimento (papel
+  // aberto pelo portfólio). Se o papel escolhido não existe mais na lista, volta para "Todos".
+  function preencherAtivosHist(extra) {
+    var H = estado.hist, sel = $('hi-ativo'), vistos = {}, lista = [];
+    (H.linhas || []).forEach(function (r) {
+      if (H.mercado !== 'todos' && r.mercado !== H.mercado) return;
+      if (!vistos[r.ativo]) { vistos[r.ativo] = true; lista.push(r.ativo); }
+    });
+    if (extra && !vistos[extra]) { vistos[extra] = true; lista.push(extra); }
+    lista.sort();
+    if (H.ativo && !vistos[H.ativo]) H.ativo = '';
+    limpar(sel);
+    sel.appendChild(opcaoSelect('', 'Todos'));
+    lista.forEach(function (a) { sel.appendChild(opcaoSelect(a, a)); });
+    sel.value = H.ativo;
+  }
+
+  function preencherPeriodosHist() {
+    var H = estado.hist, sel = $('hi-periodo'), anos = {}, lista = [];
+    (H.linhas || []).forEach(function (r) {
+      var a = r.data ? r.data.slice(0, 4) : '';
+      if (a && !anos[a]) { anos[a] = true; lista.push(a); }
+    });
+    lista.sort().reverse();
+    limpar(sel);
+    sel.appendChild(opcaoSelect('tudo', 'Tudo'));
+    sel.appendChild(opcaoSelect('mes', 'Este mês'));
+    sel.appendChild(opcaoSelect('90d', 'Últimos 90 dias'));
+    lista.forEach(function (a) { sel.appendChild(opcaoSelect(a, 'Ano ' + a)); });
+    sel.appendChild(opcaoSelect('custom', 'Escolher datas…'));
+    if (!Array.prototype.some.call(sel.options, function (o) { return o.value === H.periodo; })) H.periodo = 'tudo';
+    sel.value = H.periodo;
+  }
+
+  // Limites do período em ISO (comparação de texto serve); '' = sem limite
+  function intervaloHist() {
+    var H = estado.hist, hoje = new Date(), iso = dataLocal(hoje);
+    if (H.periodo === 'mes') return { de: iso.slice(0, 8) + '01', ate: '' };
+    if (H.periodo === '90d') {
+      return { de: dataLocal(new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() - 90)), ate: '' };
+    }
+    if (/^\d{4}$/.test(H.periodo)) return { de: H.periodo + '-01-01', ate: H.periodo + '-12-31' };
+    if (H.periodo === 'custom') return { de: H.de, ate: H.ate };
+    return { de: '', ate: '' };
+  }
+
+  function filtrarHist() {
+    var H = estado.hist, iv = intervaloHist();
+    return (H.linhas || []).filter(function (r) {
+      if (H.tipo !== 'todos' && r.tipo !== H.tipo) return false;
+      if (H.mercado !== 'todos' && r.mercado !== H.mercado) return false;
+      if (H.ativo && r.ativo !== H.ativo) return false;
+      if (iv.de || iv.ate) {
+        if (!r.data) return false;
+        if (iv.de && r.data < iv.de) return false;
+        if (iv.ate && r.data > iv.ate) return false;
+      }
+      return true;
+    });
+  }
+
+  function linhaHist(r) {
+    var fmt = r.mercado === 'BR' ? moeda : dolar;
+    var li = h('li'), info = h('span', 'info'), cat = h('span', 'cat', r.ativo);
+    var rotulo = ROTULO_TIPO_HIST[r.tipo] + (r.tipo === 'dividendo' ? '' : ' ' + (r.mercado === 'BR' ? 'Brasil' : 'EUA'));
+    cat.appendChild(h('span', 'marca ' + r.tipo, rotulo));
+    info.appendChild(cat);
+    var quando = r.data ? dataBr(r.data) : 'sem data';
+    if (r.tipo === 'dividendo') {
+      info.appendChild(h('span', 'sub', quando + (r.segmento ? ' · ' + r.segmento : '')));
+      info.appendChild(h('span', 'sub', 'imposto ' + fmt(r.imposto) + ' · líquido ' + fmt(Math.max(r.dividendo - r.imposto, 0))));
+      li.appendChild(info);
+      li.appendChild(h('span', 'val', fmt(r.dividendo)));
+      return li;
+    }
+    info.appendChild(h('span', 'sub', quando + ' · ' + enxuto(r.qtd, 8) + ' un. × ' + fmt(r.preco)));
+    if (r.tipo === 'compra' && r.dolar) {
+      info.appendChild(h('span', 'sub', 'dólar R$ ' + numeroBr(r.dolar, 4) + ' · ≈ ' + moeda(r.total_brl)));
+    } else if (r.tipo === 'venda') {
+      if (r.so_custo) info.appendChild(h('span', 'sub', 'valor ao preço médio (sem o detalhe da venda)'));
+      else info.appendChild(h('span', 'sub ' + (r.resultado < 0 ? 'neg' : 'pos'),
+        'custo ' + fmt(r.custo) + ' · resultado ' + comSinal(r.resultado, fmt)));
+    }
+    li.appendChild(info);
+    li.appendChild(h('span', 'val', fmt(r.total)));
+    return li;
+  }
+
+  function linhaResumoHist(a, fmt) {
+    var nome = { compra: 'Comprado', venda: 'Vendido', dividendo: 'Dividendos recebidos' }[a.tipo];
+    var li = h('li'), info = h('span', 'info'), partes = [];
+    info.appendChild(h('span', 'cat', nome + ' · ' + (a.mercado === 'BR' ? 'Brasil' : 'EUA')));
+    if (a.tipo === 'dividendo') {
+      partes.push(a.n + (a.n === 1 ? ' pagamento' : ' pagamentos'));
+      partes.push('imposto ' + fmt(a.imposto));
+      partes.push('líquido ' + fmt(Math.max(a.total - a.imposto, 0)));
+    } else {
+      partes.push(a.n + (a.tipo === 'compra' ? (a.n === 1 ? ' compra' : ' compras') : (a.n === 1 ? ' venda' : ' vendas')));
+      if (estado.hist.ativo) {   // somar unidades de papéis diferentes não quer dizer nada: só com um papel escolhido
+        partes.push(enxuto(a.qtd, 8) + ' un.');
+        if (a.tipo === 'compra' && a.qtd > 0) partes.push('preço médio ' + fmt(a.total / a.qtd));
+      }
+      if (a.tipo === 'compra' && a.mercado === 'EUA' && a.brl > 0) partes.push('≈ ' + moeda(a.brl));
+    }
+    info.appendChild(h('span', 'sub', partes.join(' · ')));
+    if (a.tipo === 'venda' && !a.semResultado) {
+      info.appendChild(h('span', 'sub ' + (a.resultado < 0 ? 'neg' : 'pos'), 'resultado ' + comSinal(a.resultado, fmt)));
+    }
+    li.appendChild(info);
+    li.appendChild(h('span', 'val', fmt(a.total)));
+    return li;
+  }
+
+  // Totais do que está filtrado, uma linha por mercado e tipo (moedas diferentes não se misturam)
+  function resumoHist(linhas) {
+    var ul = $('hi-resumo'), agg = {};
+    limpar(ul);
+    linhas.forEach(function (r) {
+      var k = r.mercado + '|' + r.tipo;
+      var a = agg[k] || (agg[k] = { mercado: r.mercado, tipo: r.tipo, n: 0, qtd: 0, total: 0, brl: 0, imposto: 0, resultado: 0, semResultado: 0 });
+      a.n++;
+      if (r.tipo === 'dividendo') { a.total += r.dividendo; a.imposto += r.imposto; return; }
+      a.qtd += r.qtd; a.total += r.total; a.brl += r.total_brl || 0;
+      if (r.tipo === 'venda') { if (r.so_custo) a.semResultado++; else a.resultado += r.resultado; }
+    });
+    ['compra', 'venda', 'dividendo'].forEach(function (tipo) {
+      ['EUA', 'BR'].forEach(function (m) {
+        if (agg[m + '|' + tipo]) ul.appendChild(linhaResumoHist(agg[m + '|' + tipo], m === 'BR' ? moeda : dolar));
+      });
+    });
+    ul.hidden = !ul.firstChild;
+  }
+
+  function desenharHistorico() {
+    var H = estado.hist, lista = $('hi-lista'), msg = $('hi-estado');
+    limpar(lista);
+    limpar($('hi-resumo'));
+    $('hi-datas').hidden = H.periodo !== 'custom';
+    if (!H.linhas) return;
+    var linhas = filtrarHist();
+    resumoHist(linhas);
+    if (!linhas.length) {
+      msg.textContent = 'Nenhum movimento com esses filtros.';
+      $('hi-mais').hidden = true;
+      return;
+    }
+    msg.textContent = linhas.length + (linhas.length === 1 ? ' movimento' : ' movimentos') +
+      (H.atualizado ? ' · lido da planilha em ' + new Date(H.atualizado).toLocaleString('pt-BR') : '');
+    linhas.slice(0, H.limite).forEach(function (r) { lista.appendChild(linhaHist(r)); });
+    var resta = linhas.length - H.limite;
+    $('hi-mais').hidden = resta <= 0;
+    if (resta > 0) $('hi-mais').textContent = 'Mostrar mais (' + resta + ' restantes)';
+  }
+
+  function carregarHistorico() {
+    var H = estado.hist, id = ++H.req;
+    if (!H.linhas) $('hi-estado').textContent = 'Lendo o histórico na planilha…';
+    api('GET', '/api/admin/investimentos/historico').then(function (r) {
+      if (id !== H.req) return;   // chegou uma resposta mais nova
+      H.linhas = r.linhas || [];
+      H.atualizado = r.atualizado_em || '';
+      preencherPeriodosHist();
+      preencherAtivosHist(H.extra);
+      desenharHistorico();
+    }).catch(function (e) {
+      if (id !== H.req) return;
+      if (!H.linhas) $('hi-estado').textContent = (e && e.message) || 'Não consegui ler o histórico.';
+      else falha(e);
+    });
+  }
+
+  function abrirHistorico(filtro) {
+    var H = estado.hist;
+    if (filtro) {   // veio de um papel do portfólio: só ele, em todo o período
+      H.tipo = 'todos'; H.mercado = filtro.mercado; H.ativo = filtro.ativo; H.extra = filtro.ativo; H.periodo = 'tudo';
+    }
+    H.limite = PASSO_HIST;
+    $('inv-historico').hidden = false;
+    $('inv-historico-abrir').hidden = true;
+    marcarChipsHist();
+    if (H.linhas) { preencherPeriodosHist(); preencherAtivosHist(H.extra); desenharHistorico(); }
+    carregarHistorico();
+    $('inv-historico').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function fecharHistorico() {
+    $('inv-historico').hidden = true;
+    $('inv-historico-abrir').hidden = false;
+  }
+
+  $('inv-historico-abrir').addEventListener('click', function () { abrirHistorico(null); });
+  $('hi-fechar').addEventListener('click', fecharHistorico);
+  $('hi-ativo').addEventListener('change', function () {
+    estado.hist.ativo = this.value; estado.hist.extra = ''; estado.hist.limite = PASSO_HIST; desenharHistorico();
+  });
+  $('hi-periodo').addEventListener('change', function () {
+    estado.hist.periodo = this.value; estado.hist.limite = PASSO_HIST; desenharHistorico();
+  });
+  $('hi-de').addEventListener('change', function () { estado.hist.de = this.value; estado.hist.limite = PASSO_HIST; desenharHistorico(); });
+  $('hi-ate').addEventListener('change', function () { estado.hist.ate = this.value; estado.hist.limite = PASSO_HIST; desenharHistorico(); });
+  $('hi-mais').addEventListener('click', function () { estado.hist.limite += PASSO_HIST; desenharHistorico(); });
 
   // ── Agenda: a receber e contas fixas ───────────────────────────────────────
   var ROTULO_STATUS = { atrasada: 'Atrasada', hoje: 'Vence hoje', futura: 'Em dia', quitada: 'Quitada' };

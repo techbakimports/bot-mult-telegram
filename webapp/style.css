@@ -128,7 +128,11 @@ input[type="text"], input[type="number"], input[type="date"] {
   width: 100%; min-height: 46px; padding: 10px 12px; font: inherit; font-size: 1rem; color: var(--texto);
   background: var(--bg2); border: 1px solid transparent; border-radius: 12px;
 }
-input:focus-visible { outline: 2px solid var(--destaque); outline-offset: 1px; }
+select {
+  width: 100%; min-height: 46px; padding: 10px 12px; font: inherit; font-size: 1rem; color: var(--texto);
+  background: var(--bg2); border: 1px solid transparent; border-radius: 12px; min-width: 0;
+}
+input:focus-visible, select:focus-visible { outline: 2px solid var(--destaque); outline-offset: 1px; }
 input[aria-invalid="true"] { border-color: var(--ruim); }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -222,7 +226,27 @@ input.pin-input {
 .campos-linha label { flex: 1 1 0; min-width: 0; }
 .campos-linha label.pequeno { flex: 0 0 96px; }
 .previa { margin: 0; font-size: .85rem; color: var(--suave); min-height: 1.2em; }
+/* Lançamento de investimento: os campos de cada linha dividem a largura (a regra de formulário em
+   coluna acima deixaria cada rótulo com a largura do conteúdo e estouraria a borda no celular) */
+#form-lancamento .campos-linha label, #inv-historico .campos-linha label { flex: 1 1 0; min-width: 0; }
 .neg { color: var(--ruim); }
+
+/* Histórico de investimentos (admin) */
+.painel-topo { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.painel-topo h2 { margin: 0; }
+.painel-topo .secundario { min-height: 38px; padding: 6px 14px; font-size: .9rem; }
+#inv-historico .chips button { padding: 8px 12px; min-height: 40px; font-size: .9rem; }
+.lista li.clicavel { cursor: pointer; }
+.lista li.clicavel:focus-visible { outline: 2px solid var(--destaque); outline-offset: -2px; border-radius: 8px; }
+.lista .marca { margin-left: 6px; font-size: .72rem; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; }
+.lista .marca.compra { color: var(--destaque); }
+.lista .marca.venda { color: #b7791f; }
+.lista .marca.dividendo { color: var(--bom); }
+.lista .info .sub.pos { color: var(--bom); }
+.lista .info .sub.neg { color: var(--ruim); }
+.lista.resumo { background: var(--bg2); border-radius: 12px; padding: 2px 12px; }
+.lista.resumo li { padding: 8px 0; border-top-color: var(--bg); }
+.lista.resumo .val { font-size: .95rem; }
 .divida-topo { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .divida-topo strong { overflow-wrap: anywhere; }
 .divida-info { margin: 6px 0 2px; font-size: .95rem; }

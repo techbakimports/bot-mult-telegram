@@ -27,6 +27,8 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebAp
 
 import acesso
 import agenda
+import historico
+import lancamentos
 import leitor
 import onedrive
 import relatorio
@@ -38,6 +40,7 @@ logger = logging.getLogger(__name__)
 WEB_DIR = Path(__file__).parent / "webapp"
 INIT_DATA_MAX_AGE = 3600  # segundos; initData mais velho que isso é recusado
 CORPO_MAX_BYTES = 16 * 1024
+HISTORICO_TTL_S = 120  # quanto tempo o histórico de investimentos lido da planilha vale
 
 # Só estes arquivos são servidos (nada de listar diretório ou ler caminho arbitrário)
 _ARQUIVOS = {
@@ -653,19 +656,82 @@ def build_app(authenticate=_autenticar_telegram, bot=None, investimentos=None) -
 
     # ── Investimentos (admin) ───────────────────────────────────────────────
 
+    async def _investimentos_corpo(request) -> dict:
+        """O cache da planilha + o último lançamento feito por aqui (o que o botão Desfazer desfaz)."""
+        return {**request.app["investimentos"], "ultimo_lancamento": await _bg(lancamentos.ultimo)}
+
+    def _guardar_investimentos(request, dados: dict) -> None:
+        cache = request.app["investimentos"]
+        cache.clear()
+        cache.update(dados)
+        _invalidar_historico(request)   # gravou ou sincronizou: o histórico lido ficou velho
+
+    def _invalidar_historico(request) -> None:
+        cache = request.app["historico"]
+        cache.pop("dados", None)
+        cache["ger"] = cache.get("ger", 0) + 1   # uma leitura que já estava em andamento não pode repor o velho
+
     @_rota("admin")
     async def investimentos_obter(request, user, st, pin):
-        return _json(request.app["investimentos"])
+        return _json(await _investimentos_corpo(request))
+
+    @_rota("admin")
+    async def investimentos_historico(request, user, st, pin):
+        """Compras, vendas e dividendos lidos da planilha; guardados por HISTORICO_TTL_S para não
+        reler 4 abas a cada toque (gravar ou "Atualizar agora" descarta o guardado)."""
+        cache = request.app["historico"]
+        trava = cache.setdefault("trava", asyncio.Lock())   # criada aqui: já dentro do loop (Python 3.9)
+        async with trava:
+            if "dados" in cache and time.monotonic() - cache["em"] <= HISTORICO_TTL_S:
+                return _json(cache["dados"])
+            for _ in range(2):   # gravaram no meio da leitura (ger mudou): essa leitura pode estar velha, lê de novo
+                ger = cache.get("ger", 0)
+                try:
+                    dados = await _bg(historico.ler)
+                except Exception:
+                    logger.exception("Falha ao ler o histórico de investimentos")
+                    return _erro("onedrive_erro", "Não consegui ler o histórico agora. Tente de novo em instantes.", 502)
+                if cache.get("ger", 0) == ger:
+                    cache["dados"], cache["em"] = dados, time.monotonic()
+                    break
+            return _json(dados)
 
     @_rota("admin")
     async def investimentos_sincronizar(request, user, st, pin):
         dados = await onedrive.sincronizar()
         if dados is None:
             return _erro("onedrive_erro", "Não foi possível sincronizar agora. Tente de novo em instantes.", 502)
+        _guardar_investimentos(request, dados)
+        return _json(await _investimentos_corpo(request))
+
+    @_rota("admin")
+    async def investimentos_ptax(request, user, st, pin):
+        return _json(await _bg(lancamentos.ptax, request.query.get("data")))
+
+    @_rota("admin")
+    async def investimentos_lancar(request, user, st, pin):
+        d = await _corpo(request)
         cache = request.app["investimentos"]
-        cache.clear()
-        cache.update(dados)
-        return _json(cache)
+        r = await _bg(lancamentos.lancar, d, cache.get("portfolio_eua"), cache.get("portfolio_brasil"))
+        return _json(await _resposta_lancamento(request, r))
+
+    @_rota("admin")
+    async def investimentos_desfazer(request, user, st, pin):
+        r = await _bg(lancamentos.desfazer)
+        return _json(await _resposta_lancamento(request, r))
+
+    async def _resposta_lancamento(request, r: dict) -> dict:
+        """Guarda a leitura nova da planilha (feita na própria gravação) e monta a resposta da tela."""
+        _invalidar_historico(request)   # gravou: mesmo que a releitura falhe, o histórico mudou
+        dados = r.pop("dados", None)
+        if dados is None:   # gravou, mas a releitura falhou: tenta de novo por fora
+            dados = await onedrive.sincronizar()
+        if dados is not None:
+            _guardar_investimentos(request, dados)
+        else:
+            r.setdefault("avisos", []).append("Gravado, mas não consegui recarregar os totais. Toque em Atualizar agora.")
+        r["investimentos"] = await _investimentos_corpo(request)
+        return r
 
     @_rota("admin")
     async def onedrive_estado(request, user, st, pin):
@@ -686,6 +752,7 @@ def build_app(authenticate=_autenticar_telegram, bot=None, investimentos=None) -
     app["authenticate"] = authenticate
     app["bot"] = bot
     app["investimentos"] = investimentos if investimentos is not None else {}
+    app["historico"] = {}
 
     for caminho in _ARQUIVOS:
         app.router.add_get(caminho, servir_arquivo)
@@ -726,7 +793,11 @@ def build_app(authenticate=_autenticar_telegram, bot=None, investimentos=None) -
     r.add_post("/api/admin/usuarios", usuarios_adicionar)
     r.add_post("/api/admin/usuarios/{id}/{acao}", usuarios_acao)
     r.add_get("/api/investimentos", investimentos_obter)
+    r.add_get("/api/admin/investimentos/historico", investimentos_historico)
     r.add_post("/api/admin/investimentos/sincronizar", investimentos_sincronizar)
+    r.add_get("/api/admin/investimentos/ptax", investimentos_ptax)
+    r.add_post("/api/admin/investimentos/lancar", investimentos_lancar)
+    r.add_post("/api/admin/investimentos/desfazer", investimentos_desfazer)
     r.add_get("/api/admin/onedrive/estado", onedrive_estado)
     r.add_get("/api/admin/onedrive/conectar", onedrive_conectar)
     r.add_get("/oauth/onedrive/callback", onedrive_callback)
