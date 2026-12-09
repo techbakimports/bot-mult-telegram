@@ -15,7 +15,7 @@ import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import requests
 from openpyxl import load_workbook
@@ -39,6 +39,8 @@ REDIRECT_URI = f"{WEBAPP_URL}/oauth/onedrive/callback"
 
 SYNC_INTERVALO_MIN = 15   # intervalo entre sincronizações automáticas
 TIMEOUT_S = 20
+TIMEOUT_EXCEL_S = 60      # a 1ª chamada ao Excel Online abre a pasta de trabalho e demora mais
+ABAS = ("Dashboard", "Portfólio EUA", "Portfólio Brasil", "Cripto & NFT")
 
 
 def configurado() -> bool:
@@ -121,24 +123,75 @@ def _access_token() -> str:
 
 
 # ─── Leitura da planilha ───────────────────────────────────────────────────────
-# A API de workbook do Graph recusa esta planilha (501 unsupportedWorkbook), então o
-# arquivo é baixado inteiro e lido com openpyxl, usando os valores que o Excel desktop
-# grava no próprio arquivo a cada salvamento.
+# Caminho principal: API de workbook do Graph (Excel Online), que devolve os valores
+# recalculados na hora — não depende de quem salvou o arquivo por último ter recalculado
+# as fórmulas (uma edição feita fora do Excel deixa os valores gravados desatualizados).
+# Se o Excel Online recusar o arquivo (ex.: 501 unsupportedWorkbook quando ele tem algum
+# defeito), o arquivo é baixado e lido com openpyxl, usando os valores gravados nele.
 
-def _baixar_planilha():
+def _ref(ref: str) -> tuple:
+    """'B6' -> (6, 2)."""
+    letras = ref.rstrip("0123456789")
+    col = 0
+    for ch in letras:
+        col = col * 26 + ord(ch) - 64
+    return int(ref[len(letras):]), col
+
+
+class _Grade:
+    """Valores de uma aba, a partir da célula de canto (linha0, col0). Vazio vira None."""
+
+    def __init__(self, linhas, linha0: int = 1, col0: int = 1):
+        self.linhas = [tuple(None if v == "" else v for v in linha) for linha in linhas]
+        self.linha0, self.col0 = linha0, col0
+
+    def valor(self, ref: str):
+        linha, col = _ref(ref)
+        i, j = linha - self.linha0, col - self.col0
+        if 0 <= i < len(self.linhas) and 0 <= j < len(self.linhas[i]):
+            return self.linhas[i][j]
+        return None
+
+
+def _ler_excel_online() -> dict:
+    base = f"{GRAPH_URL}/me/drive/root:{ONEDRIVE_FILE_PATH}:/workbook/worksheets"
+    headers = {"Authorization": f"Bearer {_access_token()}"}
+    abas = {}
+    for nome in ABAS:
+        url = f"{base}('{quote(nome, safe='')}')/usedRange(valuesOnly=true)"
+        resp = requests.get(url, headers=headers, timeout=TIMEOUT_EXCEL_S)
+        resp.raise_for_status()
+        corpo = resp.json()
+        # address vem como "'Portfólio EUA'!B2:J17"; o canto superior esquerdo situa a grade
+        linha0, col0 = _ref(corpo["address"].rsplit("!", 1)[-1].split(":")[0])
+        abas[nome] = _Grade(corpo["values"], linha0, col0)
+    return abas
+
+
+def _ler_arquivo() -> dict:
     url = f"{GRAPH_URL}/me/drive/root:{ONEDRIVE_FILE_PATH}:/content"
     resp = requests.get(url, headers={"Authorization": f"Bearer {_access_token()}"}, timeout=TIMEOUT_S)
     resp.raise_for_status()
-    return load_workbook(io.BytesIO(resp.content), data_only=True)
+    wb = load_workbook(io.BytesIO(resp.content), data_only=True)
+    # sem limites, iter_rows começa em A1
+    return {nome: _Grade(wb[nome].iter_rows(values_only=True)) for nome in ABAS}
+
+
+def _ler_planilha() -> dict:
+    try:
+        return _ler_excel_online()
+    except Exception:
+        logger.warning("Excel Online não leu a planilha; usando os valores gravados no arquivo", exc_info=True)
+        return _ler_arquivo()
 
 
 def _num(v, default: float = 0.0) -> float:
     return float(v) if isinstance(v, (int, float)) else default
 
 
-def _tabela(ws) -> list:
+def _tabela(grade: _Grade) -> list:
     """Acha o cabeçalho pela célula 'Ativo' e lê as linhas seguintes até acabar ou bater 'TOTAL'."""
-    linhas = list(ws.iter_rows(values_only=True))
+    linhas = grade.linhas
     for i, linha in enumerate(linhas):
         if "Ativo" not in linha:
             continue
@@ -154,7 +207,7 @@ def _tabela(ws) -> list:
     return []
 
 
-def _ativos(ws, col_total: str, col_pct: str) -> list:
+def _ativos(grade: _Grade, col_total: str, col_pct: str) -> list:
     return [
         {
             "ativo": it.get("Ativo", ""),
@@ -163,11 +216,11 @@ def _ativos(ws, col_total: str, col_pct: str) -> list:
             "total": _num(it.get(col_total)),
             "pct": _num(it.get(col_pct)),
         }
-        for it in _tabela(ws)
+        for it in _tabela(grade)
     ]
 
 
-def _cripto(ws) -> list:
+def _cripto(grade: _Grade) -> list:
     return [
         {
             "ativo": it.get("Ativo", ""),
@@ -177,16 +230,16 @@ def _cripto(ws) -> list:
             "lucro": _num(it.get("Lucro/Prej. (R$)")),
             "rentabilidade": _num(it.get("Rentabilidade")),
         }
-        for it in _tabela(ws)
+        for it in _tabela(grade)
     ]
 
 
-def _dashboard(ws) -> dict:
+def _dashboard(grade: _Grade) -> dict:
     """Números fixos do card-resumo (planilha não tem uma tabela aqui, só rótulo+valor espalhados)."""
     def item(cel_valor, cel_desc):
-        return {"total": _num(ws[cel_valor].value), "descricao": ws[cel_desc].value or ""}
+        return {"total": _num(grade.valor(cel_valor)), "descricao": grade.valor(cel_desc) or ""}
     return {
-        "total_geral": _num(ws["B6"].value),
+        "total_geral": _num(grade.valor("B6")),
         "carteira_eua": item("D6", "D7"),
         "carteira_brasil": item("B10", "B11"),
         "dividendos_eua": item("D10", "D11"),
@@ -196,11 +249,11 @@ def _dashboard(ws) -> dict:
 
 
 def _sincronizar() -> dict:
-    wb = _baixar_planilha()
-    dados = _dashboard(wb["Dashboard"])
-    dados["portfolio_eua"] = _ativos(wb["Portfólio EUA"], "Total Invest. (US$)", "% Portfólio")
-    dados["portfolio_brasil"] = _ativos(wb["Portfólio Brasil"], "Total Invest. (R$)", "% Portfólio")
-    dados["cripto"] = _cripto(wb["Cripto & NFT"])
+    abas = _ler_planilha()
+    dados = _dashboard(abas["Dashboard"])
+    dados["portfolio_eua"] = _ativos(abas["Portfólio EUA"], "Total Invest. (US$)", "% Portfólio")
+    dados["portfolio_brasil"] = _ativos(abas["Portfólio Brasil"], "Total Invest. (R$)", "% Portfólio")
+    dados["cripto"] = _cripto(abas["Cripto & NFT"])
     dados["atualizado_em"] = datetime.now(timezone.utc).isoformat()
     return dados
 
