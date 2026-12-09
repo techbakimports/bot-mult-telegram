@@ -669,7 +669,11 @@ def build_app(authenticate=_autenticar_telegram, bot=None, investimentos=None) -
 
     @_rota("admin")
     async def onedrive_estado(request, user, st, pin):
-        return _json({"configurado": onedrive.configurado(), "conectado": onedrive.conectado()})
+        return _json({
+            "configurado": onedrive.configurado(),
+            "conectado": onedrive.conectado(),
+            "pode_gravar": onedrive.pode_gravar(),   # false = autorizou só leitura; precisa reautorizar
+        })
 
     @_rota("admin")
     async def onedrive_conectar(request, user, st, pin):

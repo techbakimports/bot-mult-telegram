@@ -1061,6 +1061,7 @@
       $('inv-sem-config').hidden = st.configurado;
       $('inv-desconectado').hidden = !st.configurado || st.conectado;
       $('inv-conteudo').hidden = !st.conectado;
+      $('inv-reautorizar').hidden = !st.conectado || st.pode_gravar;
       if (st.conectado) api('GET', '/api/investimentos').then(desenharInvestimentos).catch(falha);
     }).catch(falha);
   }
@@ -1112,11 +1113,13 @@
     });
   }
 
-  $('inv-conectar').addEventListener('click', function () {
-    enviar($('inv-conectar'), api('GET', '/api/admin/onedrive/conectar')).then(function (r) {
+  function conectarOneDrive(botao) {
+    enviar(botao, api('GET', '/api/admin/onedrive/conectar')).then(function (r) {
       if (tg && tg.openLink) tg.openLink(r.url); else window.open(r.url, '_blank');
     }).catch(falha);
-  });
+  }
+  $('inv-conectar').addEventListener('click', function () { conectarOneDrive($('inv-conectar')); });
+  $('inv-reautorizar-btn').addEventListener('click', function () { conectarOneDrive($('inv-reautorizar-btn')); });
 
   $('inv-atualizar').addEventListener('click', function () {
     enviar($('inv-atualizar'), api('POST', '/api/admin/investimentos/sincronizar', {}))

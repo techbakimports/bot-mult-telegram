@@ -34,7 +34,9 @@ TOKEN_FILE = Path(__file__).parent / "onedrive_token.json"
 AUTH_URL = f"https://login.microsoftonline.com/{ONEDRIVE_TENANT}/oauth2/v2.0/authorize"
 TOKEN_URL = f"https://login.microsoftonline.com/{ONEDRIVE_TENANT}/oauth2/v2.0/token"
 GRAPH_URL = "https://graph.microsoft.com/v1.0"
-SCOPES = "offline_access Files.Read"
+# Files.ReadWrite (fase 2: lançar pelo Mini App) inclui a leitura. Quem autorizou só leitura
+# continua lendo e precisa reautorizar uma vez para gravar (ver pode_gravar).
+SCOPES = "offline_access Files.ReadWrite"
 REDIRECT_URI = f"{WEBAPP_URL}/oauth/onedrive/callback"
 
 SYNC_INTERVALO_MIN = 15   # intervalo entre sincronizações automáticas
@@ -51,6 +53,12 @@ def configurado() -> bool:
 def conectado() -> bool:
     """Já passou pelo consentimento OAuth (tem token salvo)."""
     return TOKEN_FILE.exists()
+
+
+def pode_gravar() -> bool:
+    """O token salvo foi autorizado com permissão de gravação (Files.ReadWrite)."""
+    dados = _carregar_token()
+    return bool(dados) and "Files.ReadWrite" in (dados.get("scope") or "")
 
 
 def url_autorizacao(state: str) -> str:
@@ -99,12 +107,13 @@ def trocar_codigo(code: str) -> None:
 
 
 def _renovar(refresh_token: str) -> dict:
+    # Sem `scope`: a Microsoft renova com as permissões que o token já tem. Pedir SCOPES aqui
+    # derrubaria a leitura de quem ainda não reautorizou com a permissão de gravação.
     resp = requests.post(TOKEN_URL, data={
         "client_id": ONEDRIVE_CLIENT_ID,
         "client_secret": ONEDRIVE_CLIENT_SECRET,
         "grant_type": "refresh_token",
         "refresh_token": refresh_token,
-        "scope": SCOPES,
     }, timeout=TIMEOUT_S)
     resp.raise_for_status()
     dados = resp.json()
@@ -198,16 +207,18 @@ def _tabela(grade: _Grade) -> list:
         c0 = linha.index("Ativo")
         cab = linha[c0:]
         itens = []
-        for resto in linhas[i + 1:]:
+        for k, resto in enumerate(linhas[i + 1:], start=1):
             resto = resto[c0:]
             if not resto or not resto[0] or resto[0] == "TOTAL":
                 break
-            itens.append(dict(zip(cab, resto)))
+            item = dict(zip(cab, resto))
+            item["_linha"] = grade.linha0 + i + k   # linha na planilha (1-based)
+            itens.append(item)
         return itens
     return []
 
 
-def _ativos(grade: _Grade, col_total: str, col_pct: str) -> list:
+def _ativos(grade: _Grade, col_total: str, col_pct: str, col_preco_medio: str, col_dolar_medio: str = None) -> list:
     return [
         {
             "ativo": it.get("Ativo", ""),
@@ -215,6 +226,9 @@ def _ativos(grade: _Grade, col_total: str, col_pct: str) -> list:
             "segmento": it.get("Segmento", ""),
             "total": _num(it.get(col_total)),
             "pct": _num(it.get(col_pct)),
+            "qtd": _num(it.get("Qtd Total")),
+            "preco_medio": _num(it.get(col_preco_medio)),
+            "dolar_medio": _num(it.get(col_dolar_medio)) if col_dolar_medio else 0.0,
         }
         for it in _tabela(grade)
     ]
@@ -223,6 +237,7 @@ def _ativos(grade: _Grade, col_total: str, col_pct: str) -> list:
 def _cripto(grade: _Grade) -> list:
     return [
         {
+            "linha": it["_linha"],
             "ativo": it.get("Ativo", ""),
             "nome": it.get("Nome", ""),
             "investido": _num(it.get("Invest. (R$)")),
@@ -251,8 +266,12 @@ def _dashboard(grade: _Grade) -> dict:
 def _sincronizar() -> dict:
     abas = _ler_planilha()
     dados = _dashboard(abas["Dashboard"])
-    dados["portfolio_eua"] = _ativos(abas["Portfólio EUA"], "Total Invest. (US$)", "% Portfólio")
-    dados["portfolio_brasil"] = _ativos(abas["Portfólio Brasil"], "Total Invest. (R$)", "% Portfólio")
+    dados["portfolio_eua"] = _ativos(
+        abas["Portfólio EUA"], "Total Invest. (US$)", "% Portfólio", "Preço Médio (US$)", "Dólar Médio (R$)"
+    )
+    dados["portfolio_brasil"] = _ativos(
+        abas["Portfólio Brasil"], "Total Invest. (R$)", "% Portfólio", "Preço Médio (R$)"
+    )
     dados["cripto"] = _cripto(abas["Cripto & NFT"])
     dados["atualizado_em"] = datetime.now(timezone.utc).isoformat()
     return dados
@@ -267,6 +286,94 @@ async def sincronizar():
     except Exception:
         logger.exception("Falha ao sincronizar investimentos com o OneDrive")
         return None
+
+
+# ─── Escrita na planilha (fase 2: lançamentos pelo Mini App) ───────────────────
+# Tudo pela API de workbook do Graph: quem grava é o próprio Excel, então fórmulas, tabelas,
+# formatos e gráficos continuam íntegros (editar o .xlsx por fora é o que quebrou o arquivo).
+# Funções síncronas: quem chama roda num executor (regra do projeto para HTTP).
+
+class ErroGraph(Exception):
+    """O Excel Online recusou uma chamada (a mensagem pode ser mostrada ao usuário)."""
+
+
+def _wb() -> str:
+    return f"{GRAPH_URL}/me/drive/root:{ONEDRIVE_FILE_PATH}:/workbook"
+
+
+def _nome(nome: str) -> str:
+    """Nome de aba/tabela para dentro de ('...') na URL (apóstrofo dobrado, resto percentual)."""
+    return quote(nome.replace("'", "''"), safe="")
+
+
+def _chamar(metodo: str, caminho: str, sessao: str = None, corpo=None, params=None) -> dict:
+    headers = {"Authorization": f"Bearer {_access_token()}"}
+    if sessao:
+        headers["workbook-session-id"] = sessao
+    resp = requests.request(metodo, _wb() + caminho, headers=headers, json=corpo, params=params,
+                            timeout=TIMEOUT_EXCEL_S)
+    if not resp.ok:
+        try:
+            erro = resp.json().get("error", {})
+        except ValueError:
+            erro = {}
+        raise ErroGraph(f"{resp.status_code} {erro.get('code', '')}: {erro.get('message', '')}".strip())
+    return resp.json() if resp.content else {}
+
+
+class Sessao:
+    """Sessão do workbook com persistChanges: as operações encadeadas ficam salvas no arquivo.
+
+    Uso: `with Sessao() as s: s.tabela_adicionar(...)`. Os métodos devolvem o JSON da Graph.
+    """
+
+    def __enter__(self):
+        self.id = _chamar("POST", "/createSession", corpo={"persistChanges": True})["id"]
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            _chamar("POST", "/closeSession", self.id)
+        except Exception:
+            logger.warning("Não consegui fechar a sessão do workbook", exc_info=True)
+        return False
+
+    def chamar(self, metodo: str, caminho: str, corpo=None, params=None) -> dict:
+        return _chamar(metodo, caminho, self.id, corpo, params)
+
+    # Tabelas (Trans_EUA, Trans_BR, Div_EUA)
+
+    def tabela_adicionar(self, tabela: str, valores: list) -> dict:
+        """Acrescenta uma linha ao fim da tabela. Devolve {"index", "values"}; None deixa a célula
+        por conta do Excel (coluna calculada)."""
+        return self.chamar("POST", f"/tables('{_nome(tabela)}')/rows/add", {"index": None, "values": [valores]})
+
+    def tabela_dados(self, tabela: str) -> dict:
+        """Corpo da tabela: {"address", "values", "numberFormat"} (sem o cabeçalho)."""
+        return self.chamar("GET", f"/tables('{_nome(tabela)}')/dataBodyRange",
+                           params={"$select": "address,values,numberFormat"})
+
+    def tabela_remover(self, tabela: str, indice: int) -> None:
+        self.chamar("DELETE", f"/tables('{_nome(tabela)}')/rows/itemAt(index={int(indice)})")
+
+    # Intervalos de uma aba (listas fixas de Vendas EUA e Cripto & NFT)
+
+    def intervalo(self, aba: str, endereco: str, campos: str = "address,values,formulas,numberFormat") -> dict:
+        return self.chamar("GET", f"/worksheets('{_nome(aba)}')/range(address='{endereco}')",
+                           params={"$select": campos})
+
+    def intervalo_gravar(self, aba: str, endereco: str, **campos) -> dict:
+        """campos: values=, formulas=, numberFormat= (listas de listas do tamanho do intervalo)."""
+        return self.chamar("PATCH", f"/worksheets('{_nome(aba)}')/range(address='{endereco}')", campos)
+
+    def intervalo_inserir(self, aba: str, endereco: str) -> dict:
+        """Insere células vazias no intervalo, empurrando o que está abaixo para baixo."""
+        return self.chamar("POST", f"/worksheets('{_nome(aba)}')/range(address='{endereco}')/insert",
+                           {"shift": "Down"})
+
+    def intervalo_excluir(self, aba: str, endereco: str) -> None:
+        """Apaga as células do intervalo, puxando o que está abaixo para cima."""
+        self.chamar("POST", f"/worksheets('{_nome(aba)}')/range(address='{endereco}')/delete", {"shift": "Up"})
 
 
 # ─── Ciclo em background (mesmo padrão de agenda.ciclo_diario) ────────────────
