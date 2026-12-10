@@ -316,6 +316,16 @@
         <button id="inv-atualizar" type="button" class="secundario cheio">🔄 Atualizar agora</button>
 
         <button id="inv-novo" type="button" class="primario cheio" hidden>➕ Novo lançamento</button>
+        <button id="inv-graficos-abrir" type="button" class="secundario cheio">📊 Gráficos</button>
+        <section id="inv-graficos" class="bloco form" hidden>
+          <div class="painel-topo">
+            <h2>Gráficos</h2>
+            <button id="gr-fechar" type="button" class="secundario">Fechar</button>
+          </div>
+          <div id="gr-chips" class="chips" role="radiogroup" aria-label="Gráfico"></div>
+          <p id="gr-estado" class="sub-texto" aria-live="polite"></p>
+          <div id="gr-conteudo"></div>
+        </section>
         <button id="inv-historico-abrir" type="button" class="secundario cheio">📜 Histórico de compras e proventos</button>
         <section id="inv-historico" class="bloco form" hidden>
           <div class="painel-topo">

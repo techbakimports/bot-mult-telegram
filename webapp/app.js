@@ -537,7 +537,8 @@
   }
 
   // Gráfico de barras em SVG. itens: [{rotulo, valor, descricao, destaque, mostrarRotulo}]
-  function graficoBarras(box, leitura, itens, rotuloEixo) {
+  // larguraMax (opcional): limita a largura da barra quando há poucas (ex.: 3 anos).
+  function graficoBarras(box, leitura, itens, rotuloEixo, larguraMax) {
     limpar(box);
     var W = 320, H = 120, base = 100, topo = 8;
     var max = 0;
@@ -545,7 +546,7 @@
     var svg = s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'group', 'aria-label': rotuloEixo });
     svg.appendChild(s('line', { x1: 0, y1: base, x2: W, y2: base, stroke: 'currentColor', 'stroke-opacity': '.2' }));
 
-    var passo = W / itens.length, larg = Math.max(2, passo * 0.68);
+    var passo = W / itens.length, larg = Math.max(2, Math.min(passo * 0.68, larguraMax || Infinity));
     itens.forEach(function (it, idx) {
       var altura = max > 0 ? (it.valor / max) * (base - topo) : 0;
       var minimo = it.valor > 0 ? 1.5 : 0;
@@ -1065,7 +1066,7 @@
       $('inv-novo').hidden = !st.pode_gravar || !$('form-lancamento').hidden;
       if (!st.pode_gravar) $('form-lancamento').hidden = true;
       if (st.conectado) api('GET', '/api/investimentos').then(desenharInvestimentos).catch(falha);
-      if (st.conectado && !$('inv-historico').hidden) carregarHistorico();   // voltou à aba com o histórico aberto
+      if (st.conectado && historicoEmUso()) carregarHistorico();   // voltou à aba com o histórico (ou gráficos) aberto
     }).catch(falha);
   }
 
@@ -1085,6 +1086,7 @@
     desenharPortfolio('inv-lista-eua', d.portfolio_eua || [], dolar, 'EUA');
     desenharPortfolio('inv-lista-brasil', d.portfolio_brasil || [], moeda, 'BR');
     desenharCripto('inv-lista-cripto', d.cripto || []);
+    if (!$('inv-graficos').hidden) desenharGraficos();
   }
 
   // Cada papel abre o histórico filtrado por ele (compras, datas, valores)
@@ -1148,7 +1150,7 @@
       .then(function (d) {
         desenharInvestimentos(d);
         if (conexaoPendente()) carregarInvestimentos();
-        if (!$('inv-historico').hidden) carregarHistorico();
+        if (historicoEmUso()) carregarHistorico();
       }).catch(falha);
   });
 
@@ -1383,7 +1385,7 @@
       estado.avisosLanc = u ? { id: u.id, itens: r.avisos || [] } : null;
       fecharFormLanc();
       desenharInvestimentos(r.investimentos);
-      if (!$('inv-historico').hidden) carregarHistorico();
+      if (historicoEmUso()) carregarHistorico();
       toast('Lançado na planilha.', false);
     }).catch(function (e) { botao.textContent = rotulo; falha(e); });
   });
@@ -1395,7 +1397,7 @@
       enviar($('inv-desfazer'), api('POST', '/api/admin/investimentos/desfazer', {})).then(function (r) {
         estado.avisosLanc = null;
         desenharInvestimentos(r.investimentos);
-        if (!$('inv-historico').hidden) carregarHistorico();
+        if (historicoEmUso()) carregarHistorico();
         toast('Lançamento desfeito.', false);
       }).catch(falha);
     });
@@ -1613,9 +1615,15 @@
     if (resta > 0) $('hi-mais').textContent = 'Mostrar mais (' + resta + ' restantes)';
   }
 
+  // O histórico serve a dois painéis: a lista (com filtros) e os gráficos de dividendos e aportes.
+  function historicoEmUso() { return !$('inv-historico').hidden || (!$('inv-graficos').hidden && grafPrecisaHistorico()); }
+
   function carregarHistorico() {
     var H = estado.hist, id = ++H.req;
-    if (!H.linhas) $('hi-estado').textContent = 'Lendo o histórico na planilha…';
+    if (!H.linhas) {
+      $('hi-estado').textContent = 'Lendo o histórico na planilha…';
+      if (grafPrecisaHistorico()) $('gr-estado').textContent = 'Lendo o histórico na planilha…';
+    }
     api('GET', '/api/admin/investimentos/historico').then(function (r) {
       if (id !== H.req) return;   // chegou uma resposta mais nova
       H.linhas = r.linhas || [];
@@ -1623,10 +1631,14 @@
       preencherPeriodosHist();
       preencherAtivosHist(H.extra);
       desenharHistorico();
+      if (!$('inv-graficos').hidden) desenharGraficos();
     }).catch(function (e) {
       if (id !== H.req) return;
-      if (!H.linhas) $('hi-estado').textContent = (e && e.message) || 'Não consegui ler o histórico.';
-      else falha(e);
+      if (!H.linhas) {
+        var msg = (e && e.message) || 'Não consegui ler o histórico.';
+        $('hi-estado').textContent = msg;
+        if (grafPrecisaHistorico()) $('gr-estado').textContent = msg;
+      } else falha(e);
     });
   }
 
@@ -1660,6 +1672,220 @@
   $('hi-de').addEventListener('change', function () { estado.hist.de = this.value; estado.hist.limite = PASSO_HIST; desenharHistorico(); });
   $('hi-ate').addEventListener('change', function () { estado.hist.ate = this.value; estado.hist.limite = PASSO_HIST; desenharHistorico(); });
   $('hi-mais').addEventListener('click', function () { estado.hist.limite += PASSO_HIST; desenharHistorico(); });
+
+  // ── Gráficos (admin): os mesmos da planilha, desenhados aqui ───────────────
+  // Segmentos e "Por papel" saem do portfólio que já está na tela; Dividendos e Aportes, do histórico.
+  var ABAS_GRAF = [
+    { chave: 'segmentos', rotulo: 'Segmentos' }, { chave: 'papeis', rotulo: 'Por papel' },
+    { chave: 'dividendos', rotulo: 'Dividendos' }, { chave: 'aportes', rotulo: 'Aportes' }
+  ];
+  var PALETA_GRAF = ['#3b82f6', '#f59e0b', '#10b981', '#a855f7', '#ef4444', '#06b6d4',
+    '#ec4899', '#84cc16', '#f97316', '#6366f1', '#14b8a6', '#94a3b8'];
+  var MESES_CURTOS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+  estado.graf = { aba: 'segmentos' };
+
+  function grafPrecisaHistorico() { return estado.graf.aba === 'dividendos' || estado.graf.aba === 'aportes'; }
+
+  // Soma `valor(it)` por `chave(it)` e ordena do maior para o menor: [{nome, valor}]. Ignora o que não é positivo.
+  function somarPor(itens, chave, valor) {
+    var soma = Object.create(null), nomes = [];
+    itens.forEach(function (it) {
+      var k = chave(it), v = valor(it);
+      if (!(v > 0)) return;
+      if (!(k in soma)) { soma[k] = 0; nomes.push(k); }
+      soma[k] += v;
+    });
+    return nomes.map(function (k) { return { nome: k, valor: soma[k] }; })
+      .sort(function (a, b) { return b.valor - a.valor; });
+  }
+
+  function tituloGraf(box, texto) { box.appendChild(h('h3', 'gr-titulo', texto)); }
+
+  function roscaGraf(box, titulo, fatias, formatar) {
+    tituloGraf(box, titulo);
+    var total = 0;
+    fatias.forEach(function (f) { total += f.valor; });
+    if (!(total > 0)) { box.appendChild(h('p', 'vazio', 'Sem dados.')); return; }
+
+    var corpo = h('div', 'categorias');
+    var R = 40, C = 2 * Math.PI * R, acumulado = 0;
+    var svg = s('svg', { viewBox: '0 0 100 100', role: 'img', 'aria-label': titulo });
+    svg.appendChild(s('circle', { cx: 50, cy: 50, r: R, fill: 'none', stroke: 'currentColor', 'stroke-opacity': '.08', 'stroke-width': 16 }));
+    fatias.forEach(function (f, i) {
+      var fatia = f.valor / total * C;
+      svg.appendChild(s('circle', {
+        cx: 50, cy: 50, r: R, fill: 'none', stroke: PALETA_GRAF[i % PALETA_GRAF.length], 'stroke-width': 16,
+        'stroke-dasharray': fatia + ' ' + (C - fatia), 'stroke-dashoffset': -acumulado,
+        transform: 'rotate(-90 50 50)'
+      }));
+      acumulado += fatia;
+    });
+    corpo.appendChild(svg);
+
+    var ul = h('ul', 'legenda');
+    fatias.forEach(function (f, i) {
+      var li = h('li'), ponto = h('span', 'ponto');
+      ponto.style.background = PALETA_GRAF[i % PALETA_GRAF.length];
+      li.appendChild(ponto);
+      li.appendChild(h('span', 'nome', f.nome));
+      li.appendChild(h('span', 'pct', (f.valor / total * 100).toFixed(0) + '%'));
+      li.appendChild(h('span', 'valor', formatar(f.valor)));
+      ul.appendChild(li);
+    });
+    corpo.appendChild(ul);
+    box.appendChild(corpo);
+  }
+
+  // Barras horizontais: o nome à esquerda, o valor à direita (cabem nomes de papéis no celular)
+  function rankingGraf(box, titulo, itens, formatar) {
+    tituloGraf(box, titulo);
+    if (!itens.length) { box.appendChild(h('p', 'vazio', 'Sem dados.')); return; }
+    var max = 0;
+    itens.forEach(function (it) { if (it.valor > max) max = it.valor; });
+    var ul = h('ul', 'rank');
+    itens.forEach(function (it) {
+      var li = h('li'), trilho = h('span', 'trilho'), enche = h('span', 'enche');
+      enche.style.width = (it.valor / max * 100).toFixed(1) + '%';
+      trilho.appendChild(enche);
+      li.appendChild(h('span', 'nome', it.nome));
+      li.appendChild(trilho);
+      li.appendChild(h('span', 'valor', formatar(it.valor)));
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+  }
+
+  // Barras ao longo do tempo (anos, meses): começa mostrando a mais recente; tocar numa barra mostra a dela
+  function barrasTempoGraf(box, titulo, itens, larguraMax, resumo) {
+    tituloGraf(box, titulo);
+    var g = h('div', 'grafico'), leitura = h('p', 'leitura');
+    box.appendChild(g);
+    box.appendChild(leitura);
+    leitura.textContent = itens[itens.length - 1].descricao;
+    graficoBarras(g, leitura, itens, titulo, larguraMax);
+    box.appendChild(h('p', 'sub-texto', (resumo ? resumo + ' ' : '') + 'Toque numa barra para ver cada valor.'));
+  }
+
+  function graficoDividendos(box) {
+    var divs = (estado.hist.linhas || []).filter(function (r) { return r.tipo === 'dividendo' && r.mercado === 'EUA' && r.data; });
+    if (!divs.length) { box.appendChild(h('p', 'vazio', 'Nenhum dividendo lançado.')); return; }
+
+    var porAno = {}, pagos = {}, total = 0, primeiro = 9999, ultimo = 0;
+    divs.forEach(function (r) {
+      var a = Number(r.data.slice(0, 4));
+      porAno[a] = (porAno[a] || 0) + r.dividendo;
+      pagos[a] = (pagos[a] || 0) + 1;
+      total += r.dividendo;
+      if (a < primeiro) primeiro = a;
+      if (a > ultimo) ultimo = a;
+    });
+    var anos = [];   // do primeiro ao último ano com pagamento; um ano no meio sem pagamento fica zerado
+    for (var a = primeiro; a <= ultimo; a++) {
+      var v = porAno[a] || 0, n = pagos[a] || 0;
+      anos.push({
+        rotulo: String(a), valor: v, destaque: a === ultimo, mostrarRotulo: true,
+        descricao: a + ': ' + dolar(v) + (n ? ' em ' + n + (n === 1 ? ' pagamento' : ' pagamentos') : ' (sem pagamentos)')
+      });
+    }
+    barrasTempoGraf(box, 'Dividendos por ano · EUA (US$)', anos, 36,
+      'Total: ' + dolar(total) + ' em ' + divs.length + (divs.length === 1 ? ' pagamento.' : ' pagamentos.'));
+    rankingGraf(box, 'Dividendos por papel · EUA (US$)',
+      somarPor(divs, function (r) { return r.ativo; }, function (r) { return r.dividendo; }), dolar);
+  }
+
+  // Aporte em reais: compra no Brasil como está; compra nos EUA pelo dólar do dia em que foi feita
+  function aporteEmReais(r) {
+    if (r.mercado === 'BR') return r.total;
+    return r.total_brl > 0 ? r.total_brl : r.total * (r.dolar || 0);
+  }
+
+  function graficoAportes(box) {
+    var meses = [], indice = Object.create(null), agora = new Date(), total = 0;
+    for (var i = 11; i >= 0; i--) {   // os últimos 12 meses, o atual por último
+      var d = new Date(agora.getFullYear(), agora.getMonth() - i, 1);
+      indice[dataLocal(d).slice(0, 7)] = meses.length;
+      meses.push({ mes: d.getMonth(), ano: d.getFullYear(), eua: 0, br: 0 });
+    }
+    (estado.hist.linhas || []).forEach(function (r) {
+      if (r.tipo !== 'compra' || !r.data) return;
+      var pos = indice[r.data.slice(0, 7)];
+      if (pos === undefined) return;
+      if (r.mercado === 'BR') meses[pos].br += aporteEmReais(r); else meses[pos].eua += aporteEmReais(r);
+    });
+    var itens = meses.map(function (m) {
+      var v = m.eua + m.br;
+      total += v;
+      return {
+        rotulo: MESES_CURTOS[m.mes], valor: v, destaque: v > 0, mostrarRotulo: true,
+        descricao: MESES_CURTOS[m.mes] + '/' + m.ano + ': ' + (v > 0
+          ? moeda(v) + ' (EUA ≈ ' + moeda(m.eua) + ' · Brasil ' + moeda(m.br) + ')' : 'sem aportes')
+      };
+    });
+    if (!(total > 0)) { box.appendChild(h('p', 'vazio', 'Nenhuma compra nos últimos 12 meses.')); return; }
+    barrasTempoGraf(box, 'Aportes por mês (R$) · últimos 12 meses', itens, null,
+      'Total: ' + moeda(total) + ' (média de ' + moeda(total / 12) + ' por mês). Compras nos EUA em reais pelo dólar do dia.');
+  }
+
+  function desenharGraficos() {
+    var G = estado.graf, box = $('gr-conteudo'), msg = $('gr-estado'), d = estado.inv || {};
+    function porSegmento(it) { return it.segmento || 'Sem segmento'; }
+    function porPapel(it) { return it.ativo; }
+    function investido(it) { return it.total; }
+    limpar(box);
+    msg.textContent = '';
+    if (G.aba === 'segmentos') {
+      roscaGraf(box, 'Por segmento · EUA (US$)', somarPor(d.portfolio_eua || [], porSegmento, investido), dolar);
+      roscaGraf(box, 'Por segmento · Brasil (R$)', somarPor(d.portfolio_brasil || [], porSegmento, investido), moeda);
+    } else if (G.aba === 'papeis') {
+      rankingGraf(box, 'Valor investido por papel · EUA (US$)', somarPor(d.portfolio_eua || [], porPapel, investido), dolar);
+      rankingGraf(box, 'Valor investido por papel · Brasil (R$)', somarPor(d.portfolio_brasil || [], porPapel, investido), moeda);
+    } else if (!estado.hist.linhas) {
+      msg.textContent = 'Lendo o histórico na planilha…';
+    } else if (G.aba === 'dividendos') {
+      graficoDividendos(box);
+    } else {
+      graficoAportes(box);
+    }
+  }
+
+  function marcarChipsGraf() {
+    var bs = $('gr-chips').querySelectorAll('button');
+    for (var i = 0; i < bs.length; i++) {
+      bs[i].setAttribute('aria-checked', bs[i].dataset.chave === estado.graf.aba ? 'true' : 'false');
+    }
+  }
+
+  ABAS_GRAF.forEach(function (o) {
+    var b = h('button', '', o.rotulo);
+    b.type = 'button';
+    b.dataset.chave = o.chave;
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', 'false');
+    b.addEventListener('click', function () {
+      estado.graf.aba = o.chave;
+      marcarChipsGraf();
+      desenharGraficos();
+      if (grafPrecisaHistorico()) carregarHistorico();
+    });
+    $('gr-chips').appendChild(b);
+  });
+
+  function abrirGraficos() {
+    $('inv-graficos').hidden = false;
+    $('inv-graficos-abrir').hidden = true;
+    marcarChipsGraf();
+    desenharGraficos();
+    if (grafPrecisaHistorico()) carregarHistorico();
+    $('inv-graficos').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function fecharGraficos() {
+    $('inv-graficos').hidden = true;
+    $('inv-graficos-abrir').hidden = false;
+  }
+
+  $('inv-graficos-abrir').addEventListener('click', abrirGraficos);
+  $('gr-fechar').addEventListener('click', fecharGraficos);
 
   // ── Agenda: a receber e contas fixas ───────────────────────────────────────
   var ROTULO_STATUS = { atrasada: 'Atrasada', hoje: 'Vence hoje', futura: 'Em dia', quitada: 'Quitada' };

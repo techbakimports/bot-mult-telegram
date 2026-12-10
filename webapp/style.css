@@ -235,7 +235,18 @@ input.pin-input {
 .painel-topo { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .painel-topo h2 { margin: 0; }
 .painel-topo .secundario { min-height: 38px; padding: 6px 14px; font-size: .9rem; }
-#inv-historico .chips button { padding: 8px 12px; min-height: 40px; font-size: .9rem; }
+#inv-historico .chips button, #inv-graficos .chips button { padding: 8px 12px; min-height: 40px; font-size: .9rem; }
+
+/* Gráficos de investimentos (admin): reaproveitam .categorias, .legenda e .grafico da aba Resumo */
+.gr-titulo { margin: 16px 0 8px; font-size: .9rem; font-weight: 600; }
+#gr-conteudo > .gr-titulo:first-child { margin-top: 4px; }
+#gr-conteudo .sub-texto { margin: 6px 0 0; font-size: .8rem; }
+.rank { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.rank li { display: grid; grid-template-columns: 5em 1fr auto; align-items: center; gap: 8px; font-size: .9rem; }
+.rank .nome { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank .trilho { height: 10px; border-radius: 5px; background: var(--bg2); overflow: hidden; }
+.rank .enche { display: block; height: 100%; border-radius: 5px; background: var(--destaque); }
+.rank .valor { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: .85rem; }
 .lista li.clicavel { cursor: pointer; }
 .lista li.clicavel:focus-visible { outline: 2px solid var(--destaque); outline-offset: -2px; border-radius: 8px; }
 .lista .marca { margin-left: 6px; font-size: .72rem; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; }
