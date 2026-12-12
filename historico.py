@@ -29,6 +29,7 @@ _COLUNAS = {
                             "custo_brl", "resultado_brl")),
 }
 _EPOCA_EXCEL = date(1899, 12, 30)
+_SOBRA_QTD = 0.001   # resto de arredondamento que ainda conta como posição zerada
 
 
 def _num(v) -> float:
@@ -51,7 +52,11 @@ def _data(v):
 
 
 def _linhas(grade, aba: str) -> list:
-    """Linhas de dados da tabela da aba, como dicts, até a primeira linha vazia ou o 'TOTAL'."""
+    """Linhas de dados da tabela da aba, como dicts, até o 'TOTAL' (ou o fim da aba).
+
+    Linha sem a primeira célula (sobra de quem limpou as células em vez de excluir a linha da
+    tabela) é pulada, não corta a leitura: o que vem depois dela continua valendo.
+    """
     primeira, nomes = _COLUNAS[aba]
     linhas = grade.linhas
     for i, linha in enumerate(linhas):
@@ -62,8 +67,12 @@ def _linhas(grade, aba: str) -> list:
         for resto in linhas[i + 1:]:
             celulas = tuple(resto[c0:c0 + len(nomes)])
             celulas += (None,) * (len(nomes) - len(celulas))
-            if celulas[0] in (None, "") or celulas[0] == "TOTAL":
+            if celulas[0] == "TOTAL":
                 break
+            if celulas[0] in (None, ""):
+                if any(c not in (None, "", 0) for c in celulas[1:]):
+                    logger.warning("%s: linha sem %s ignorada: %s", aba, primeira.lower(), celulas)
+                continue
             saida.append(dict(zip(nomes, celulas)))
         return saida
     return []
@@ -123,6 +132,33 @@ def _dividendo(l: dict) -> dict:
     }
 
 
+def _dividendos_por_venda(registros: list) -> None:
+    """Põe em cada venda EUA `dividendos`: o que o papel pagou, já sem imposto, pelas unidades vendidas.
+
+    Recebe os registros na ordem da planilha. Numa venda parcial vai a parte proporcional às unidades
+    vendidas; o que for pago depois de o papel zerar ainda é da última venda.
+    """
+    posicoes = {}
+    for r in sorted((r for r in registros if r["mercado"] == "EUA"), key=lambda r: r["data"] or ""):
+        p = posicoes.setdefault(r["ativo"], {"qtd": 0.0, "div": 0.0, "venda": None})
+        if r["tipo"] == "compra":
+            p["qtd"] += r["qtd"]
+            p["venda"] = None
+        elif r["tipo"] == "dividendo":
+            liquido = r["dividendo"] - r["imposto"]
+            if p["venda"] is None:
+                p["div"] += liquido
+            else:
+                p["venda"]["dividendos"] = round(p["venda"]["dividendos"] + liquido, 8)
+        else:
+            zerou = p["qtd"] - r["qtd"] <= _SOBRA_QTD
+            parte = p["div"] if zerou else p["div"] * r["qtd"] / p["qtd"]
+            r["dividendos"] = round(parte, 8)
+            p["div"] -= parte
+            p["qtd"] = 0.0 if zerou else p["qtd"] - r["qtd"]
+            p["venda"] = r if zerou else None
+
+
 def interpretar(abas: dict) -> list:
     """{aba: grade} -> registros de compras, vendas e dividendos, do mais recente para o mais antigo."""
     detalhes = _vendas_detalhadas(abas["Vendas EUA"]) if "Vendas EUA" in abas else {}
@@ -134,6 +170,7 @@ def interpretar(abas: dict) -> list:
             registros.append(_compra("Trans EUA", l))
     registros += [_compra("Trans Brasil", l) for l in _linhas(abas["Trans Brasil"], "Trans Brasil")]
     registros += [_dividendo(l) for l in _linhas(abas["Dividendos EUA"], "Dividendos EUA")]
+    _dividendos_por_venda(registros)
     # estável: na mesma data, o lançamento mais recente (mais abaixo na planilha) vem primeiro
     registros.reverse()
     registros.sort(key=lambda r: r["data"] or "", reverse=True)

@@ -208,7 +208,10 @@ def _num(v, default: float = 0.0) -> float:
 
 
 def _tabela(grade: _Grade) -> list:
-    """Acha o cabeçalho pela célula 'Ativo' e lê as linhas seguintes até acabar ou bater 'TOTAL'."""
+    """Acha o cabeçalho pela célula 'Ativo' e lê as linhas seguintes até acabar ou bater 'TOTAL'.
+
+    Linha sem ativo no meio (célula limpa em vez de linha excluída) é pulada, não corta a leitura.
+    """
     linhas = grade.linhas
     for i, linha in enumerate(linhas):
         if "Ativo" not in linha:
@@ -218,8 +221,12 @@ def _tabela(grade: _Grade) -> list:
         itens = []
         for k, resto in enumerate(linhas[i + 1:], start=1):
             resto = resto[c0:]
-            if not resto or not resto[0] or resto[0] == "TOTAL":
+            if resto and resto[0] == "TOTAL":
                 break
+            if not resto or not resto[0]:
+                if any(c not in (None, "", 0) for c in resto[1:]):
+                    logger.warning("Linha %d sem ativo ignorada: %s", grade.linha0 + i + k, resto)
+                continue
             item = dict(zip(cab, resto))
             item["_linha"] = grade.linha0 + i + k   # linha na planilha (1-based)
             itens.append(item)

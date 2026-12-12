@@ -1423,6 +1423,17 @@
   function enxuto(v, casas) { return Number(v).toLocaleString('pt-BR', { maximumFractionDigits: casas }); }
   function comSinal(v, fmt) { return (v > 0 ? '+' : v < 0 ? '−' : '') + fmt(Math.abs(v)); }
 
+  // Linhas coloridas de uma venda: o resultado e, se o papel pagou dividendos, o resultado com eles
+  function resultadoVenda(info, antes, resultado, dividendos, fmt) {
+    // espaço não separável: na tela estreita a palavra não se solta do valor
+    function frase(v) { return (v < 0 ? 'prejuízo ' : 'lucro ') + fmt(Math.abs(v)); }
+    function linha(v, texto) { info.appendChild(h('span', 'sub ' + (v < 0 ? 'neg' : 'pos'), texto)); }
+    linha(resultado, antes + frase(resultado));
+    if (!dividendos) return;
+    var final = Math.round((resultado + dividendos) * 100) / 100;
+    linha(final, 'com ' + fmt(dividendos) + ' de dividendos: ' + frase(final));
+  }
+
   function marcarChipsHist() {
     [['hi-chips-tipo', 'tipo'], ['hi-chips-mercado', 'mercado']].forEach(function (par) {
       var bs = $(par[0]).querySelectorAll('button');
@@ -1541,8 +1552,7 @@
       info.appendChild(h('span', 'sub', 'dólar R$ ' + numeroBr(r.dolar, 4) + ' · ≈ ' + moeda(r.total_brl)));
     } else if (r.tipo === 'venda') {
       if (r.so_custo) info.appendChild(h('span', 'sub', 'valor ao preço médio (sem o detalhe da venda)'));
-      else info.appendChild(h('span', 'sub ' + (r.resultado < 0 ? 'neg' : 'pos'),
-        'custo ' + fmt(r.custo) + ' · resultado ' + comSinal(r.resultado, fmt)));
+      else resultadoVenda(info, 'custo ' + fmt(r.custo) + ' · ', r.resultado, r.dividendos, fmt);
     }
     li.appendChild(info);
     li.appendChild(h('span', 'val', fmt(r.total)));
@@ -1566,9 +1576,7 @@
       if (a.tipo === 'compra' && a.mercado === 'EUA' && a.brl > 0) partes.push('≈ ' + moeda(a.brl));
     }
     info.appendChild(h('span', 'sub', partes.join(' · ')));
-    if (a.tipo === 'venda' && !a.semResultado) {
-      info.appendChild(h('span', 'sub ' + (a.resultado < 0 ? 'neg' : 'pos'), 'resultado ' + comSinal(a.resultado, fmt)));
-    }
+    if (a.tipo === 'venda' && !a.semResultado) resultadoVenda(info, '', a.resultado, a.dividendos, fmt);
     li.appendChild(info);
     li.appendChild(h('span', 'val', fmt(a.total)));
     return li;
@@ -1580,11 +1588,14 @@
     limpar(ul);
     linhas.forEach(function (r) {
       var k = r.mercado + '|' + r.tipo;
-      var a = agg[k] || (agg[k] = { mercado: r.mercado, tipo: r.tipo, n: 0, qtd: 0, total: 0, brl: 0, imposto: 0, resultado: 0, semResultado: 0 });
+      var a = agg[k] || (agg[k] = { mercado: r.mercado, tipo: r.tipo, n: 0, qtd: 0, total: 0, brl: 0, imposto: 0, resultado: 0, dividendos: 0, semResultado: 0 });
       a.n++;
       if (r.tipo === 'dividendo') { a.total += r.dividendo; a.imposto += r.imposto; return; }
       a.qtd += r.qtd; a.total += r.total; a.brl += r.total_brl || 0;
-      if (r.tipo === 'venda') { if (r.so_custo) a.semResultado++; else a.resultado += r.resultado; }
+      if (r.tipo === 'venda') {
+        if (r.so_custo) a.semResultado++;
+        else { a.resultado += r.resultado; a.dividendos += r.dividendos || 0; }
+      }
     });
     ['compra', 'venda', 'dividendo'].forEach(function (tipo) {
       ['EUA', 'BR'].forEach(function (m) {
