@@ -133,14 +133,15 @@ def _dividendo(l: dict) -> dict:
 
 
 def _dividendos_por_venda(registros: list) -> None:
-    """Põe em cada venda EUA `dividendos`: o que o papel pagou, já sem imposto, pelas unidades vendidas.
+    """Põe em cada venda `dividendos`: o que o papel pagou, já sem imposto, pelas unidades vendidas.
 
-    Recebe os registros na ordem da planilha. Numa venda parcial vai a parte proporcional às unidades
-    vendidas; o que for pago depois de o papel zerar ainda é da última venda.
+    Recebe os registros na ordem em que foram lançados. Numa venda parcial vai a parte proporcional
+    às unidades vendidas; o que for pago depois de o papel zerar ainda é da última venda. Cada papel
+    conta no próprio mercado (o mesmo código nos EUA e no Brasil são papéis diferentes).
     """
     posicoes = {}
-    for r in sorted((r for r in registros if r["mercado"] == "EUA"), key=lambda r: r["data"] or ""):
-        p = posicoes.setdefault(r["ativo"], {"qtd": 0.0, "div": 0.0, "venda": None})
+    for r in sorted(registros, key=lambda r: r["data"] or ""):
+        p = posicoes.setdefault((r["mercado"], r["ativo"]), {"qtd": 0.0, "div": 0.0, "venda": None})
         if r["tipo"] == "compra":
             p["qtd"] += r["qtd"]
             p["venda"] = None

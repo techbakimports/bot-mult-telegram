@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
 from datetime import datetime
@@ -24,10 +25,12 @@ from urllib.parse import parse_qsl
 
 from aiohttp import web
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebApp, WebAppInfo
+from telegram.error import BadRequest
 
 import acesso
 import agenda
 import historico
+import invest
 import lancamentos
 import leitor
 import onedrive
@@ -41,6 +44,8 @@ WEB_DIR = Path(__file__).parent / "webapp"
 INIT_DATA_MAX_AGE = 3600  # segundos; initData mais velho que isso é recusado
 CORPO_MAX_BYTES = 16 * 1024
 HISTORICO_TTL_S = 120  # quanto tempo o histórico de investimentos lido da planilha vale
+SUPORTE_POR_HORA = 3   # mensagens de suporte por pessoa
+SUPORTE_MIN, SUPORTE_MAX = 5, 500   # tamanho da mensagem, em caracteres
 
 # Só estes arquivos são servidos (nada de listar diretório ou ler caminho arbitrário)
 _ARQUIVOS = {
@@ -285,6 +290,27 @@ async def notificar_liberado(bot, user_id: int) -> None:
         await bot.send_message(user_id, "✅ Seu acesso à Carteira foi liberado!", reply_markup=_teclado_abrir())
     except Exception:
         logger.info("Não foi possível avisar o usuário %s da liberação (talvez nunca iniciou o bot)", user_id)
+
+
+async def notificar_suporte(bot, user_id: int, nome: str, texto: str) -> bool:
+    """Leva a mensagem de suporte ao administrador, com um botão para abrir a conversa com a pessoa.
+
+    Devolve False se não conseguiu entregar (a tela avisa a pessoa, em vez de dizer "enviado").
+    Texto puro: o conteúdo é digitado por outra pessoa, então nada de formatação do Telegram.
+    """
+    if bot is None:
+        return False
+    cabecalho = f"💬 Suporte — {nome or 'Alguém'} (ID {user_id})\n\n{texto}"
+    try:
+        try:
+            teclado = InlineKeyboardMarkup([[InlineKeyboardButton("💬 Abrir conversa", url=f"tg://user?id={user_id}")]])
+            await bot.send_message(acesso.ADMIN_ID, cabecalho, reply_markup=teclado)
+        except BadRequest:   # alguns perfis (privacidade) não aceitam o link: manda sem o botão
+            await bot.send_message(acesso.ADMIN_ID, cabecalho)
+        return True
+    except Exception:
+        logger.exception("Não foi possível entregar a mensagem de suporte ao administrador")
+        return False
 
 
 # ─── Investimentos / OneDrive (admin) ──────────────────────────────────────────
@@ -747,12 +773,79 @@ def build_app(authenticate=_autenticar_telegram, bot=None, investimentos=None) -
             raise _Requisicao("OneDrive ainda não configurado no servidor.")
         return _json({"url": onedrive.url_autorizacao(_gerar_state())})
 
+    # ── Investimentos dos demais usuários (dados só no bot, em investimentos/<id>.db) ──────────
+    # O administrador continua nas rotas /api/admin/* e /api/investimentos, ligadas à planilha.
+
+    def _so_usuario_comum(st):
+        if st == "admin":
+            return _erro("sem_acesso", "O administrador usa a aba ligada à planilha.", 403)
+        return None
+
+    @_rota("acesso")
+    async def inv_obter(request, user, st, pin):
+        negado = _so_usuario_comum(st)
+        if negado is not None:
+            return negado
+        return _json(await _bg(invest.ler_carteira, user["id"]))
+
+    @_rota("acesso")
+    async def inv_historico(request, user, st, pin):
+        negado = _so_usuario_comum(st)
+        if negado is not None:
+            return negado
+        return _json(await _bg(invest.ler_historico, user["id"]))
+
+    @_rota("acesso")
+    async def inv_ptax(request, user, st, pin):
+        negado = _so_usuario_comum(st)
+        if negado is not None:
+            return negado
+        return _json(await _bg(lancamentos.ptax, request.query.get("data")))
+
+    @_rota("acesso")
+    async def inv_lancar(request, user, st, pin):
+        negado = _so_usuario_comum(st)
+        if negado is not None:
+            return negado
+        r = await _bg(invest.lancar, user["id"], await _corpo(request))
+        r["investimentos"] = await _bg(invest.ler_carteira, user["id"])
+        return _json(r, 201)
+
+    @_rota("acesso")
+    async def inv_excluir(request, user, st, pin):
+        negado = _so_usuario_comum(st)
+        if negado is not None:
+            return negado
+        r = await _bg(invest.excluir, user["id"], _id_da_url(request))
+        r["investimentos"] = await _bg(invest.ler_carteira, user["id"])
+        return _json(r)
+
+    @_rota("acesso")
+    async def suporte_enviar(request, user, st, pin):
+        """Mensagem da pessoa para o administrador (pedir uma planilha ou um dashboard externo, tirar dúvida…)."""
+        texto = str((await _corpo(request)).get("mensagem") or "").strip()
+        if not (SUPORTE_MIN <= len(texto) <= SUPORTE_MAX) or re.search(r"[\x00-\x08\x0b-\x1f\x7f]", texto):
+            raise _Requisicao(f"Escreva uma mensagem de {SUPORTE_MIN} a {SUPORTE_MAX} caracteres.")
+        envios = request.app["suporte"]
+        agora = time.monotonic()
+        recentes = [t for t in envios.get(user["id"], []) if agora - t < 3600]
+        if len(recentes) >= SUPORTE_POR_HORA:
+            envios[user["id"]] = recentes
+            return _erro("limite", f"Você já enviou {SUPORTE_POR_HORA} mensagens na última hora. Tente de novo mais tarde.", 429)
+        recentes.append(agora)   # conta antes de enviar: dois toques juntos não passam do limite
+        envios[user["id"]] = recentes
+        if not await notificar_suporte(request.app["bot"], user["id"], _nome_exibicao(user), texto):
+            recentes.pop()
+            return _erro("suporte_indisponivel", "Não consegui enviar agora. Tente de novo em instantes.", 502)
+        return _json({"ok": True})
+
     # O teto do servidor comporta a foto; os corpos JSON continuam limitados a CORPO_MAX_BYTES em _corpo()
     app = web.Application(client_max_size=leitor.ENTRADA_MAX_BYTES + 4096)
     app["authenticate"] = authenticate
     app["bot"] = bot
     app["investimentos"] = investimentos if investimentos is not None else {}
     app["historico"] = {}
+    app["suporte"] = {}   # user_id -> instantes (monotonic) das últimas mensagens de suporte
 
     for caminho in _ARQUIVOS:
         app.router.add_get(caminho, servir_arquivo)
@@ -798,6 +891,12 @@ def build_app(authenticate=_autenticar_telegram, bot=None, investimentos=None) -
     r.add_get("/api/admin/investimentos/ptax", investimentos_ptax)
     r.add_post("/api/admin/investimentos/lancar", investimentos_lancar)
     r.add_post("/api/admin/investimentos/desfazer", investimentos_desfazer)
+    r.add_get("/api/inv", inv_obter)
+    r.add_get("/api/inv/historico", inv_historico)
+    r.add_get("/api/inv/ptax", inv_ptax)
+    r.add_post("/api/inv/lancar", inv_lancar)
+    r.add_delete("/api/inv/{id}", inv_excluir)
+    r.add_post("/api/suporte", suporte_enviar)
     r.add_get("/api/admin/onedrive/estado", onedrive_estado)
     r.add_get("/api/admin/onedrive/conectar", onedrive_conectar)
     r.add_get("/oauth/onedrive/callback", onedrive_callback)

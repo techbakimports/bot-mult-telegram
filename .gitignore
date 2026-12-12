@@ -40,6 +40,7 @@ lancamentos_log.tmp
 
 # Dados locais do bot (SQLite por usuário)
 gastos/
+investimentos/
 
 # Logs
 *.log

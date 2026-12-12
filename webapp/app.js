@@ -83,7 +83,7 @@
     t.className = 'toast' + (erro ? ' erro' : '');
     t.hidden = false;
     clearTimeout(timerToast);
-    timerToast = setTimeout(function () { t.hidden = true; }, 3800);
+    timerToast = setTimeout(function () { t.hidden = true; }, Math.max(3800, texto.length * 60));   // mensagem longa, mais tempo para ler
     try {
       if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(erro ? 'error' : 'success');
     } catch (e) { /* sem vibração */ }
@@ -317,7 +317,7 @@
     construirChips('chips-final', 'catFinal');
     construirChips('chips-fixa', 'catFixa');
     $('bloco-admin').hidden = !me.admin;
-    $('nav-investimentos').hidden = !me.admin;
+    $('nav-investimentos').hidden = false;   // todos têm a aba: o administrador na planilha, os demais no bot
     $('conta-quem').textContent = (me.nome ? me.nome + ' · ' : '') + 'ID ' + me.id + (me.admin ? ' · administrador' : '');
     $('gasto-data').value = dataLocal(new Date());
     $('gasto-data').max = dataLocal(new Date());
@@ -1056,8 +1056,29 @@
       }).catch(falha);
   });
 
-  // ── Investimentos (admin): sincronizado do OneDrive ────────────────────────
+  // ── Investimentos: o administrador usa a planilha do OneDrive; os demais, dados guardados no bot ──
+  function modoApp() { return !(estado.me && estado.me.admin); }
+  // Mesma tela nos dois modos; só muda o endereço no servidor
+  function rotaInv(sufixo) { return (modoApp() ? '/api/inv' : '/api/admin/investimentos') + sufixo; }
+
+  // Esconde o que só faz sentido com planilha (conectar, atualizar, cripto) e mostra o aviso do suporte
+  function prepararTelaApp() {
+    ['inv-sem-config', 'inv-desconectado', 'inv-reautorizar', 'inv-atualizar', 'inv-atualizado',
+      'inv-card-cripto', 'inv-sec-cripto'].forEach(function (id) { $(id).hidden = true; });
+    $('inv-conteudo').hidden = false;
+    $('inv-card-prov-br').hidden = false;
+    $('inv-suporte').hidden = false;
+    $('inv-novo').hidden = !$('form-lancamento').hidden;
+  }
+
+  function carregarInvestimentosApp() {
+    prepararTelaApp();
+    api('GET', '/api/inv').then(desenharInvestimentos).catch(falha);
+    if (historicoEmUso()) carregarHistorico();
+  }
+
   function carregarInvestimentos() {
+    if (modoApp()) { carregarInvestimentosApp(); return; }
     api('GET', '/api/admin/onedrive/estado').then(function (st) {
       $('inv-sem-config').hidden = st.configurado;
       $('inv-desconectado').hidden = !st.configurado || st.conectado;
@@ -1083,6 +1104,7 @@
     $('inv-cripto').textContent = moeda((d.carteira_cripto || {}).total || 0);
     $('inv-dividendos').textContent = dolar((d.dividendos_eua || {}).total || 0);
     $('inv-imposto').textContent = dolar((d.imposto_eua || {}).total || 0);
+    $('inv-prov-br').textContent = moeda((d.proventos_br || {}).total || 0);
     desenharPortfolio('inv-lista-eua', d.portfolio_eua || [], dolar, 'EUA');
     desenharPortfolio('inv-lista-brasil', d.portfolio_brasil || [], moeda, 'BR');
     desenharCripto('inv-lista-cripto', d.cripto || []);
@@ -1093,7 +1115,7 @@
   function desenharPortfolio(idLista, itens, formatar, mercado) {
     var ul = $(idLista);
     limpar(ul);
-    if (!itens.length) { ul.appendChild(h('li', 'vazio', 'Sem dados.')); return; }
+    if (!itens.length) { ul.appendChild(h('li', 'vazio', modoApp() ? 'Nenhuma posição ainda. Registre sua primeira compra em "Novo lançamento".' : 'Sem dados.')); return; }
     itens.forEach(function (it) {
       var li = h('li', 'clicavel');
       li.tabIndex = 0;
@@ -1155,11 +1177,25 @@
   });
 
   // ── Lançamentos (admin): o servidor grava na planilha do OneDrive ──────────
-  var TIPOS_LANC = [
+  // A planilha do administrador só tem compra EUA/Brasil e dividendo EUA; no bot há também venda e proventos do Brasil
+  var TIPOS_LANC_PLANILHA = [
     { chave: 'compra_eua', rotulo: 'Compra EUA' },
     { chave: 'compra_br', rotulo: 'Compra Brasil' },
     { chave: 'dividendo_eua', rotulo: 'Dividendo EUA' }
   ];
+  var TIPOS_LANC_APP = [
+    { chave: 'compra_eua', rotulo: 'Compra EUA' },
+    { chave: 'compra_br', rotulo: 'Compra Brasil' },
+    { chave: 'venda_eua', rotulo: 'Venda EUA' },
+    { chave: 'venda_br', rotulo: 'Venda Brasil' },
+    { chave: 'dividendo_eua', rotulo: 'Dividendo EUA' },
+    { chave: 'dividendo_br', rotulo: 'Dividendo Brasil' }
+  ];
+  function tiposLanc() { return modoApp() ? TIPOS_LANC_APP : TIPOS_LANC_PLANILHA; }
+  function ehEua(t) { return /_eua$/.test(t || ''); }
+  function ehCompra(t) { return /^compra_/.test(t || ''); }
+  function ehVenda(t) { return /^venda_/.test(t || ''); }
+  function ehDividendo(t) { return /^dividendo_/.test(t || ''); }
   estado.lanc = { tipo: null, totalManual: false, dolarManual: false, reqDolar: 0, dolarDia: '' };
   estado.inv = {};
   estado.avisosLanc = null;     // {id, itens}: avisos do último lançamento (só nesta sessão da tela)
@@ -1176,7 +1212,7 @@
   }
   function numeroBr(v, casas) { return v.toFixed(casas).replace('.', ','); }
 
-  function familiaLanc() { return estado.lanc.tipo === 'compra_br' ? 'br' : 'eua'; }
+  function familiaLanc() { return /_br$/.test(estado.lanc.tipo || '') ? 'br' : 'eua'; }
   function ativosDoTipo() {
     var d = estado.inv || {};
     return (familiaLanc() === 'br' ? d.portfolio_brasil : d.portfolio_eua) || [];
@@ -1197,7 +1233,7 @@
   function atualizarListasLanc() {
     var itens = ativosDoTipo();
     preencherLista('lc-ativos', itens.map(function (a) { return a.ativo; }));
-    preencherLista('lc-classes', familiaLanc() === 'br' ? ['FII', 'AÇÃO']
+    preencherLista('lc-classes', familiaLanc() === 'br' ? (modoApp() ? ['FII', 'AÇÃO', 'ETF', 'BDR'] : ['FII', 'AÇÃO'])
       : ['REIT', 'BOND', 'ETF'].concat(itens.map(function (a) { return a.tipo; })));
     preencherLista('lc-segmentos', itens.map(function (a) { return a.segmento; }));
   }
@@ -1215,10 +1251,10 @@
 
   function buscarDolarLanc() {
     var L = estado.lanc, data = $('lc-data').value, campo = $('lc-dolar');
-    if (L.tipo !== 'compra_eua' || !data || L.dolarManual) return;
+    if (!ehEua(L.tipo) || ehDividendo(L.tipo) || !data || L.dolarManual) return;
     var id = ++L.reqDolar;
     campo.value = ''; campo.placeholder = 'buscando…'; L.dolarDia = '';
-    api('GET', '/api/admin/investimentos/ptax?data=' + encodeURIComponent(data)).then(function (r) {
+    api('GET', rotaInv('/ptax?data=' + encodeURIComponent(data))).then(function (r) {
       if (id !== L.reqDolar || L.dolarManual) return;
       campo.value = numeroBr(r.dolar, 4);
       L.dolarDia = r.data_usada;
@@ -1239,19 +1275,19 @@
     var L = estado.lanc, p = $('lc-previa'), ativo = $('lc-ativo').value.trim().toUpperCase();
     p.textContent = '';
     if (!L.tipo || !ativo) return;
-    var fmt = L.tipo === 'compra_br' ? moeda : dolar;
-    if (L.tipo === 'dividendo_eua') {
+    var eua = ehEua(L.tipo), fmt = eua ? dolar : moeda;
+    if (ehDividendo(L.tipo)) {
       var div = parseNumero($('lc-dividendo').value), imp = parseNumero($('lc-imposto').value || '0', true);
       if (div === null || imp === null) return;
-      p.textContent = ativo + ': dividendo ' + dolar(div) + ', imposto ' + dolar(imp) + ' (líquido ' + dolar(Math.max(div - imp, 0)) + ')';
+      p.textContent = ativo + ': ' + (eua ? 'dividendo ' : 'provento ') + fmt(div) + ', imposto ' + fmt(imp) + ' (líquido ' + fmt(Math.max(div - imp, 0)) + ')';
       return;
     }
     var preco = parseNumero($('lc-preco').value), qtd = parseNumero($('lc-qtd').value);
     if (preco === null || qtd === null) return;
     var total = parseNumero($('lc-total').value) || Math.round(preco * qtd * 100) / 100;
-    var texto = qtd + ' × ' + ativo + ' a ' + fmt(preco) + ' = ' + fmt(total);
+    var texto = (ehVenda(L.tipo) ? 'Venda de ' : '') + qtd + ' × ' + ativo + ' a ' + fmt(preco) + ' = ' + fmt(total);
     var dol = parseNumero($('lc-dolar').value);
-    if (L.tipo === 'compra_eua' && dol !== null) {
+    if (eua && dol !== null) {
       texto += ' · dólar R$ ' + numeroBr(dol, 4) + ' (≈ ' + moeda(total * dol) + ')';
       var data = $('lc-data').value;
       if (L.dolarDia && data && L.dolarDia !== data) texto += ' · cotação de ' + dataBr(L.dolarDia);
@@ -1264,36 +1300,42 @@
     L.tipo = chave;
     var botoes = $('chips-lanc').querySelectorAll('button');
     for (var i = 0; i < botoes.length; i++) {
-      botoes[i].setAttribute('aria-checked', TIPOS_LANC[i].chave === chave ? 'true' : 'false');
+      botoes[i].setAttribute('aria-checked', botoes[i].dataset.chave === chave ? 'true' : 'false');
     }
-    var div = chave === 'dividendo_eua', eua = chave === 'compra_eua';
+    var div = ehDividendo(chave), compra = ehCompra(chave), euaTipo = ehEua(chave), moedaTipo = euaTipo ? '(US$)' : '(R$)';
     $('lc-compra').hidden = div;
     $('lc-dividendo-box').hidden = !div;
-    $('lc-classe-rotulo').hidden = div;
-    $('lc-dolar-rotulo').hidden = !eua;
-    $('lc-moeda-preco').textContent = chave === 'compra_br' ? '(R$)' : '(US$)';
+    // Tipo e segmento só na compra; no administrador o dividendo ainda pede o segmento (a aba da planilha tem a coluna)
+    $('lc-classe-rotulo').hidden = !compra;
+    $('lc-segmento-rotulo').hidden = !compra && modoApp();
+    $('lc-classe-linha').hidden = $('lc-classe-rotulo').hidden && $('lc-segmento-rotulo').hidden;
+    $('lc-dolar-rotulo').hidden = !euaTipo || div;
+    $('lc-moeda-preco').textContent = moedaTipo;
+    $('lc-moeda-dividendo').textContent = moedaTipo;
+    $('lc-moeda-imposto').textContent = moedaTipo;
     if (antes && antes !== familiaLanc()) {   // EUA <-> Brasil: tipo e segmento de um não servem no outro
       ['lc-classe', 'lc-segmento'].forEach(function (id) { $(id).value = ''; delete $(id).dataset.auto; });
     }
     atualizarListasLanc();
     preencherDoAtivo();
-    if (eua) buscarDolarLanc();
+    if (euaTipo && !div) buscarDolarLanc();
     previaLanc();
   }
 
+  // Refeito a cada abertura do formulário: os tipos dependem de quem está usando (planilha ou bot)
   function construirChipsLanc() {
     var box = $('chips-lanc');
     limpar(box);
-    TIPOS_LANC.forEach(function (t) {
+    tiposLanc().forEach(function (t) {
       var b = h('button', '', t.rotulo);
       b.type = 'button';
+      b.dataset.chave = t.chave;
       b.setAttribute('role', 'radio');
       b.setAttribute('aria-checked', 'false');
       b.addEventListener('click', function () { selecionarTipoLanc(t.chave); });
       box.appendChild(b);
     });
   }
-  construirChipsLanc();
 
   function limparFormLanc() {
     ['lc-ativo', 'lc-classe', 'lc-segmento', 'lc-preco', 'lc-qtd', 'lc-total', 'lc-dolar', 'lc-dividendo', 'lc-imposto']
@@ -1309,6 +1351,7 @@
   }
 
   $('inv-novo').addEventListener('click', function () {
+    construirChipsLanc();
     limparFormLanc();
     $('form-lancamento').hidden = false;
     $('inv-novo').hidden = true;
@@ -1345,22 +1388,25 @@
 
   $('form-lancamento').addEventListener('submit', function (ev) {
     ev.preventDefault();
-    var L = estado.lanc, tipo = L.tipo, div = tipo === 'dividendo_eua';
+    var L = estado.lanc, tipo = L.tipo, div = ehDividendo(tipo), compra = ehCompra(tipo);
     if (!tipo) { toast('Escolha o tipo de lançamento.', true); return; }
-    var corpo = { tipo: tipo, ativo: $('lc-ativo').value.trim(), segmento: $('lc-segmento').value.trim(), data: $('lc-data').value };
+    var corpo = { tipo: tipo, ativo: $('lc-ativo').value.trim(), data: $('lc-data').value };
     var erro = null, erroEl = null;
     function exigir(el, ok, msg) { marcarInvalido(el, !ok); if (!ok && !erro) { erro = msg; erroEl = el; } }
     exigir($('lc-ativo'), !!corpo.ativo, 'Informe o ativo.');
-    if (!div) {
+    if (compra) {
       corpo.classe = $('lc-classe').value.trim();
       exigir($('lc-classe'), !!corpo.classe, 'Informe o tipo do ativo.');
     }
-    exigir($('lc-segmento'), !!corpo.segmento, 'Informe o segmento.');
+    if (compra || !modoApp()) {   // no bot só a compra tem segmento; na planilha o dividendo também
+      corpo.segmento = $('lc-segmento').value.trim();
+      exigir($('lc-segmento'), !!corpo.segmento, 'Informe o segmento.');
+    }
     exigir($('lc-data'), !!corpo.data, 'Informe a data.');
     if (div) {
       corpo.dividendo = parseNumero($('lc-dividendo').value);
       corpo.imposto = parseNumero($('lc-imposto').value || '0', true);
-      exigir($('lc-dividendo'), corpo.dividendo !== null, 'Informe o dividendo no formato 2,95.');
+      exigir($('lc-dividendo'), corpo.dividendo !== null, 'Informe o ' + (ehEua(tipo) ? 'dividendo' : 'provento') + ' no formato 2,95.');
       exigir($('lc-imposto'), corpo.imposto !== null, 'Imposto inválido (use 0 se não houve).');
     } else {
       corpo.preco = parseNumero($('lc-preco').value);
@@ -1371,22 +1417,23 @@
         corpo.total = parseNumero($('lc-total').value);
         exigir($('lc-total'), corpo.total !== null, 'Total inválido.');
       }
-      if (tipo === 'compra_eua' && $('lc-dolar').value.trim()) {
+      if (ehEua(tipo) && $('lc-dolar').value.trim()) {
         corpo.dolar = parseNumero($('lc-dolar').value);
         exigir($('lc-dolar'), corpo.dolar !== null, 'Dólar inválido.');
       }
     }
     if (erro) { toast(erro, true); erroEl.focus(); return; }
     var botao = ev.submitter || this.querySelector('button[type=submit]'), rotulo = botao.textContent;
-    botao.textContent = 'Gravando na planilha…';
-    enviar(botao, api('POST', '/api/admin/investimentos/lancar', corpo)).then(function (r) {
+    botao.textContent = modoApp() ? 'Salvando…' : 'Gravando na planilha…';
+    enviar(botao, api('POST', rotaInv('/lancar'), corpo)).then(function (r) {
       botao.textContent = rotulo;
       var u = r.investimentos.ultimo_lancamento;
       estado.avisosLanc = u ? { id: u.id, itens: r.avisos || [] } : null;
       fecharFormLanc();
       desenharInvestimentos(r.investimentos);
       if (historicoEmUso()) carregarHistorico();
-      toast('Lançado na planilha.', false);
+      // no bot não há bloco "Último lançamento": os avisos (ex.: dólar de outro dia) vão junto do aviso de sucesso
+      toast(modoApp() ? ['Lançado.'].concat(r.avisos || []).join(' ') : 'Lançado na planilha.', false);
     }).catch(function (e) { botao.textContent = rotulo; falha(e); });
   });
 
@@ -1545,6 +1592,7 @@
       info.appendChild(h('span', 'sub', 'imposto ' + fmt(r.imposto) + ' · líquido ' + fmt(Math.max(r.dividendo - r.imposto, 0))));
       li.appendChild(info);
       li.appendChild(h('span', 'val', fmt(r.dividendo)));
+      botaoExcluirHist(li, r, fmt);
       return li;
     }
     info.appendChild(h('span', 'sub', quando + ' · ' + enxuto(r.qtd, 8) + ' un. × ' + fmt(r.preco)));
@@ -1556,7 +1604,28 @@
     }
     li.appendChild(info);
     li.appendChild(h('span', 'val', fmt(r.total)));
+    botaoExcluirHist(li, r, fmt);
     return li;
+  }
+
+  // Só no bot (quem tem `id`): corrige um lançamento errado. O servidor recusa a exclusão que deixaria
+  // uma venda sem papéis suficientes e explica o motivo.
+  function botaoExcluirHist(li, r, fmt) {
+    if (!modoApp() || !r.id) return;
+    var del = h('button', 'excluir', '🗑');
+    del.type = 'button';
+    var nome = ROTULO_TIPO_HIST[r.tipo].toLowerCase() + ' de ' + r.ativo + ' em ' + dataBr(r.data);
+    del.setAttribute('aria-label', 'Excluir ' + nome);
+    del.addEventListener('click', function () {
+      confirmar('Excluir ' + nome + ' (' + fmt(r.tipo === 'dividendo' ? r.dividendo : r.total) + ')? Não dá para desfazer.', function () {
+        enviar(del, api('DELETE', '/api/inv/' + r.id)).then(function (res) {
+          desenharInvestimentos(res.investimentos);
+          carregarHistorico();
+          toast('Lançamento excluído.', false);
+        }).catch(falha);
+      });
+    });
+    li.appendChild(del);
   }
 
   function linhaResumoHist(a, fmt) {
@@ -1614,12 +1683,12 @@
     var linhas = filtrarHist();
     resumoHist(linhas);
     if (!linhas.length) {
-      msg.textContent = 'Nenhum movimento com esses filtros.';
+      msg.textContent = modoApp() && !H.linhas.length ? 'Nenhum lançamento ainda. Toque em "Novo lançamento".' : 'Nenhum movimento com esses filtros.';
       $('hi-mais').hidden = true;
       return;
     }
     msg.textContent = linhas.length + (linhas.length === 1 ? ' movimento' : ' movimentos') +
-      (H.atualizado ? ' · lido da planilha em ' + new Date(H.atualizado).toLocaleString('pt-BR') : '');
+      (H.atualizado && !modoApp() ? ' · lido da planilha em ' + new Date(H.atualizado).toLocaleString('pt-BR') : '');
     linhas.slice(0, H.limite).forEach(function (r) { lista.appendChild(linhaHist(r)); });
     var resta = linhas.length - H.limite;
     $('hi-mais').hidden = resta <= 0;
@@ -1629,13 +1698,15 @@
   // O histórico serve a dois painéis: a lista (com filtros) e os gráficos de dividendos e aportes.
   function historicoEmUso() { return !$('inv-historico').hidden || (!$('inv-graficos').hidden && grafPrecisaHistorico()); }
 
+  function textoLendoHistorico() { return modoApp() ? 'Carregando o histórico…' : 'Lendo o histórico na planilha…'; }
+
   function carregarHistorico() {
     var H = estado.hist, id = ++H.req;
     if (!H.linhas) {
-      $('hi-estado').textContent = 'Lendo o histórico na planilha…';
-      if (grafPrecisaHistorico()) $('gr-estado').textContent = 'Lendo o histórico na planilha…';
+      $('hi-estado').textContent = textoLendoHistorico();
+      if (grafPrecisaHistorico()) $('gr-estado').textContent = textoLendoHistorico();
     }
-    api('GET', '/api/admin/investimentos/historico').then(function (r) {
+    api('GET', rotaInv('/historico')).then(function (r) {
       if (id !== H.req) return;   // chegou uma resposta mais nova
       H.linhas = r.linhas || [];
       H.atualizado = r.atualizado_em || '';
@@ -1777,10 +1848,17 @@
     box.appendChild(h('p', 'sub-texto', (resumo ? resumo + ' ' : '') + 'Toque numa barra para ver cada valor.'));
   }
 
+  // Um bloco por mercado que tenha pagamentos (moedas diferentes não se misturam)
   function graficoDividendos(box) {
-    var divs = (estado.hist.linhas || []).filter(function (r) { return r.tipo === 'dividendo' && r.mercado === 'EUA' && r.data; });
-    if (!divs.length) { box.appendChild(h('p', 'vazio', 'Nenhum dividendo lançado.')); return; }
+    var todos = (estado.hist.linhas || []).filter(function (r) { return r.tipo === 'dividendo' && r.data; });
+    if (!todos.length) { box.appendChild(h('p', 'vazio', 'Nenhum dividendo lançado.')); return; }
+    [['EUA', dolar, 'Dividendos', 'EUA (US$)'], ['BR', moeda, 'Proventos', 'Brasil (R$)']].forEach(function (m) {
+      var divs = todos.filter(function (r) { return r.mercado === m[0]; });
+      if (divs.length) graficoDividendosMercado(box, divs, m[1], m[2], m[3]);
+    });
+  }
 
+  function graficoDividendosMercado(box, divs, fmt, nome, local) {
     var porAno = {}, pagos = {}, total = 0, primeiro = 9999, ultimo = 0;
     divs.forEach(function (r) {
       var a = Number(r.data.slice(0, 4));
@@ -1795,13 +1873,13 @@
       var v = porAno[a] || 0, n = pagos[a] || 0;
       anos.push({
         rotulo: String(a), valor: v, destaque: a === ultimo, mostrarRotulo: true,
-        descricao: a + ': ' + dolar(v) + (n ? ' em ' + n + (n === 1 ? ' pagamento' : ' pagamentos') : ' (sem pagamentos)')
+        descricao: a + ': ' + fmt(v) + (n ? ' em ' + n + (n === 1 ? ' pagamento' : ' pagamentos') : ' (sem pagamentos)')
       });
     }
-    barrasTempoGraf(box, 'Dividendos por ano · EUA (US$)', anos, 36,
-      'Total: ' + dolar(total) + ' em ' + divs.length + (divs.length === 1 ? ' pagamento.' : ' pagamentos.'));
-    rankingGraf(box, 'Dividendos por papel · EUA (US$)',
-      somarPor(divs, function (r) { return r.ativo; }, function (r) { return r.dividendo; }), dolar);
+    barrasTempoGraf(box, nome + ' por ano · ' + local, anos, 36,
+      'Total: ' + fmt(total) + ' em ' + divs.length + (divs.length === 1 ? ' pagamento.' : ' pagamentos.'));
+    rankingGraf(box, nome + ' por papel · ' + local,
+      somarPor(divs, function (r) { return r.ativo; }, function (r) { return r.dividendo; }), fmt);
   }
 
   // Aporte em reais: compra no Brasil como está; compra nos EUA pelo dólar do dia em que foi feita
@@ -1851,7 +1929,7 @@
       rankingGraf(box, 'Valor investido por papel · EUA (US$)', somarPor(d.portfolio_eua || [], porPapel, investido), dolar);
       rankingGraf(box, 'Valor investido por papel · Brasil (R$)', somarPor(d.portfolio_brasil || [], porPapel, investido), moeda);
     } else if (!estado.hist.linhas) {
-      msg.textContent = 'Lendo o histórico na planilha…';
+      msg.textContent = textoLendoHistorico();
     } else if (G.aba === 'dividendos') {
       graficoDividendos(box);
     } else {
@@ -1897,6 +1975,40 @@
 
   $('inv-graficos-abrir').addEventListener('click', abrirGraficos);
   $('gr-fechar').addEventListener('click', fecharGraficos);
+
+  // ── Suporte (quem usa os investimentos só no bot): a mensagem chega ao administrador no Telegram ──
+  var SUPORTE_MIN = 5;
+
+  function fecharSuporte() {
+    $('inv-suporte-form').hidden = true;
+    $('inv-suporte-abrir').hidden = false;
+  }
+  function contarSuporte() { $('inv-suporte-contagem').textContent = $('inv-suporte-texto').value.length + '/500'; }
+
+  $('inv-suporte-abrir').addEventListener('click', function () {
+    $('inv-suporte-form').hidden = false;
+    $('inv-suporte-abrir').hidden = true;
+    contarSuporte();
+    $('inv-suporte-texto').focus();
+  });
+  $('inv-suporte-cancelar').addEventListener('click', fecharSuporte);
+  $('inv-suporte-texto').addEventListener('input', function () { marcarInvalido(this, false); contarSuporte(); });
+  $('inv-suporte-form').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var campo = $('inv-suporte-texto'), texto = campo.value.trim();
+    if (texto.length < SUPORTE_MIN) {
+      marcarInvalido(campo, true);
+      toast('Escreva sua mensagem (pelo menos ' + SUPORTE_MIN + ' letras).', true);
+      campo.focus();
+      return;
+    }
+    var botao = ev.submitter || this.querySelector('button[type=submit]');
+    enviar(botao, api('POST', '/api/suporte', { mensagem: texto })).then(function () {
+      campo.value = '';
+      fecharSuporte();
+      toast('Mensagem enviada ao suporte. A resposta chega pelo Telegram.', false);
+    }).catch(falha);   // a mensagem digitada fica na caixa se o envio falhar
+  });
 
   // ── Agenda: a receber e contas fixas ───────────────────────────────────────
   var ROTULO_STATUS = { atrasada: 'Atrasada', hoje: 'Vence hoje', futura: 'Em dia', quitada: 'Quitada' };

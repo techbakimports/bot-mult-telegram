@@ -308,9 +308,10 @@
           <div class="card"><span class="rotulo">Total geral</span><strong id="inv-total">—</strong></div>
           <div class="card"><span class="rotulo">Carteira EUA (US$)</span><strong id="inv-eua">—</strong></div>
           <div class="card"><span class="rotulo">Carteira Brasil (R$)</span><strong id="inv-brasil">—</strong></div>
-          <div class="card"><span class="rotulo">Carteira Cripto (R$)</span><strong id="inv-cripto">—</strong></div>
+          <div id="inv-card-cripto" class="card"><span class="rotulo">Carteira Cripto (R$)</span><strong id="inv-cripto">—</strong></div>
           <div class="card"><span class="rotulo">Dividendos EUA</span><strong id="inv-dividendos">—</strong></div>
           <div class="card"><span class="rotulo">Imposto pago (EUA)</span><strong id="inv-imposto">—</strong></div>
+          <div id="inv-card-prov-br" class="card" hidden><span class="rotulo">Proventos Brasil (R$)</span><strong id="inv-prov-br">—</strong></div>
         </div>
         <p id="inv-atualizado" class="sub-texto"></p>
         <button id="inv-atualizar" type="button" class="secundario cheio">🔄 Atualizar agora</button>
@@ -371,12 +372,12 @@
             <input id="lc-ativo" type="text" maxlength="12" list="lc-ativos" autocapitalize="characters" placeholder="Ex.: VICI">
             <datalist id="lc-ativos"></datalist>
           </label>
-          <div class="campos-linha">
+          <div id="lc-classe-linha" class="campos-linha">
             <label id="lc-classe-rotulo">Tipo do ativo
               <input id="lc-classe" type="text" maxlength="12" list="lc-classes" autocapitalize="characters" placeholder="Ex.: REIT">
               <datalist id="lc-classes"></datalist>
             </label>
-            <label>Segmento
+            <label id="lc-segmento-rotulo">Segmento
               <input id="lc-segmento" type="text" maxlength="40" list="lc-segmentos" placeholder="Ex.: Cassino">
               <datalist id="lc-segmentos"></datalist>
             </label>
@@ -403,10 +404,10 @@
             </div>
           </div>
           <div id="lc-dividendo-box" class="campos-linha" hidden>
-            <label>Dividendo (US$)
+            <label><span>Dividendo <span id="lc-moeda-dividendo" class="opcional">(US$)</span></span>
               <input id="lc-dividendo" type="text" inputmode="decimal" placeholder="0,00" maxlength="16">
             </label>
-            <label>Imposto (US$)
+            <label><span>Imposto <span id="lc-moeda-imposto" class="opcional">(US$)</span></span>
               <input id="lc-imposto" type="text" inputmode="decimal" placeholder="0,00" maxlength="16">
             </label>
           </div>
@@ -432,9 +433,26 @@
           <h2>Portfólio Brasil</h2>
           <ul id="inv-lista-brasil" class="lista"></ul>
         </section>
-        <section class="bloco">
+        <section id="inv-sec-cripto" class="bloco">
           <h2>Cripto &amp; NFT</h2>
           <ul id="inv-lista-cripto" class="lista"></ul>
+        </section>
+
+        <!-- Só para quem não é o administrador: os dados ficam no bot; planilha ou dashboard externo passam pelo suporte -->
+        <section id="inv-suporte" class="bloco" hidden>
+          <h2>Planilha ou dashboard externo</h2>
+          <p class="sub-texto">Seus investimentos ficam guardados só aqui no bot, a preço de custo (sem cotação em tempo real). Quer conectar uma planilha ou um dashboard externo? Fale com o suporte.</p>
+          <button id="inv-suporte-abrir" type="button" class="secundario cheio">💬 Falar com o suporte</button>
+          <form id="inv-suporte-form" class="form" hidden autocomplete="off" novalidate>
+            <label>Sua mensagem
+              <textarea id="inv-suporte-texto" rows="4" maxlength="500" placeholder="Conte o que você quer conectar (planilha, dashboard…)"></textarea>
+            </label>
+            <p id="inv-suporte-contagem" class="sub-texto">0/500</p>
+            <div class="acoes">
+              <button type="submit" class="primario">Enviar</button>
+              <button id="inv-suporte-cancelar" type="button" class="secundario">Cancelar</button>
+            </div>
+          </form>
         </section>
       </div>
     </section>

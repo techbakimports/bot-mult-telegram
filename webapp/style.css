@@ -124,16 +124,17 @@ main { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
 .opcional { font-weight: 400; opacity: .7; }
 fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 legend { font-size: .85rem; color: var(--suave); padding: 0; margin-bottom: 6px; }
-input[type="text"], input[type="number"], input[type="date"] {
+input[type="text"], input[type="number"], input[type="date"], textarea {
   width: 100%; min-height: 46px; padding: 10px 12px; font: inherit; font-size: 1rem; color: var(--texto);
   background: var(--bg2); border: 1px solid transparent; border-radius: 12px;
 }
+textarea { min-height: 96px; resize: vertical; line-height: 1.35; }
 select {
   width: 100%; min-height: 46px; padding: 10px 12px; font: inherit; font-size: 1rem; color: var(--texto);
   background: var(--bg2); border: 1px solid transparent; border-radius: 12px; min-width: 0;
 }
-input:focus-visible, select:focus-visible { outline: 2px solid var(--destaque); outline-offset: 1px; }
-input[aria-invalid="true"] { border-color: var(--ruim); }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--destaque); outline-offset: 1px; }
+input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--ruim); }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chips button {

@@ -2,14 +2,17 @@
 Pré-visualização LOCAL do Mini App, sem Telegram e sem tocar nos seus dados reais.
 
 Uso:  python dev_webapp.py [perfil]   →  abra http://127.0.0.1:8765 no navegador
-  perfil: admin (padrão) | ativo | sem_acesso | pendente | negado
+  perfil: admin (padrão) | ativo | vazio | sem_acesso | pendente | negado
   Ex.: `python dev_webapp.py sem_acesso` mostra a tela de login para quem ainda não tem acesso.
+  `ativo` tem investimentos de exemplo guardados no bot; `vazio` é um usuário novo, sem nada.
+  DEV_SUPORTE_FALHA=1 faz o envio ao suporte falhar, para ver o aviso de erro.
 
-- Usa uma pasta temporária com dados de exemplo (a pasta `gastos/` não é lida nem alterada).
+- Usa uma pasta temporária com dados de exemplo (as pastas `gastos/` e `investimentos/` não são lidas nem alteradas).
 - A identidade é simulada SÓ neste script; o webapp.py de produção continua exigindo o
   initData assinado pelo Telegram.
 - Escuta apenas em 127.0.0.1.
 """
+import os
 import random
 import sys
 import tempfile
@@ -20,14 +23,60 @@ from aiohttp import web
 
 import acesso
 import agenda
+import invest
 import lancamentos
 import onedrive
 import wallet
 import webapp
 
 HOST, PORT = "127.0.0.1", 8765
-PERFIS = {"admin": 1, "ativo": 2, "sem_acesso": 3, "pendente": 4, "negado": 5}
-NOMES = {1: "Admin Teste", 2: "Bia Souza", 3: "Visitante Novo", 4: "Carlos Pendente", 5: "Dani Recusada"}
+PERFIS = {"admin": 1, "ativo": 2, "sem_acesso": 3, "pendente": 4, "negado": 5, "vazio": 6}
+NOMES = {1: "Admin Teste", 2: "Bia Souza", 3: "Visitante Novo", 4: "Carlos Pendente", 5: "Dani Recusada",
+         6: "Eli Iniciante"}
+
+
+class BotFalso:
+    """No lugar do bot do Telegram: o aviso de suporte vai para o terminal em vez de chegar ao administrador."""
+
+    async def send_message(self, chat_id, text, reply_markup=None, **kwargs):
+        if os.environ.get("DEV_SUPORTE_FALHA"):
+            raise RuntimeError("falha simulada")
+        botao = reply_markup.inline_keyboard[0][0].url if reply_markup else None
+        print(f"[suporte → {chat_id}] {text!r} (botão: {botao})", flush=True)
+
+
+def semear_investimentos(user_id: int) -> None:
+    """Carteira de exemplo guardada no bot: compras, uma venda parcial e proventos nos dois mercados."""
+    hoje = date.today()
+
+    def dia(atras: int) -> str:
+        return (hoje - timedelta(days=atras)).isoformat()
+
+    L = [
+        {"tipo": "compra_eua", "ativo": "VICI", "classe": "REIT", "segmento": "Cassino", "data": dia(400),
+         "preco": 28.8, "qtd": 10, "dolar": 5.3},
+        {"tipo": "compra_eua", "ativo": "VICI", "data": dia(100), "preco": 30.5, "qtd": 5, "dolar": 5.5},
+        {"tipo": "compra_eua", "ativo": "O", "classe": "REIT", "segmento": "Aluguel", "data": dia(60),
+         "preco": 55.2, "qtd": 4, "dolar": 5.4},
+        {"tipo": "compra_eua", "ativo": "JEPI", "classe": "ETF", "segmento": "Renda", "data": dia(30),
+         "preco": 56.1, "qtd": 3.5, "dolar": 5.35},
+        {"tipo": "venda_eua", "ativo": "VICI", "data": dia(20), "preco": 33, "qtd": 5, "dolar": 5.2},
+        {"tipo": "dividendo_eua", "ativo": "VICI", "data": dia(300), "dividendo": 4.2, "imposto": 1.26},
+        {"tipo": "dividendo_eua", "ativo": "VICI", "data": dia(210), "dividendo": 4.4, "imposto": 1.32},
+        {"tipo": "dividendo_eua", "ativo": "O", "data": dia(25), "dividendo": 1.05, "imposto": 0.31},
+        {"tipo": "compra_br", "ativo": "HGLG11", "classe": "FII", "segmento": "Logística", "data": dia(150),
+         "preco": 160.5, "qtd": 3},
+        {"tipo": "compra_br", "ativo": "XPML11", "classe": "FII", "segmento": "Shoppings", "data": dia(90),
+         "preco": 104.96, "qtd": 10},
+        {"tipo": "compra_br", "ativo": "PETR4", "classe": "AÇÃO", "segmento": "Energia", "data": dia(40),
+         "preco": 38.2, "qtd": 20},
+        {"tipo": "venda_br", "ativo": "XPML11", "data": dia(15), "preco": 109.5, "qtd": 4},
+        {"tipo": "dividendo_br", "ativo": "HGLG11", "data": dia(120), "dividendo": 3.1},
+        {"tipo": "dividendo_br", "ativo": "HGLG11", "data": dia(60), "dividendo": 3.45},
+        {"tipo": "dividendo_br", "ativo": "PETR4", "data": dia(10), "dividendo": 12.8, "imposto": 0},
+    ]
+    for dados in L:
+        invest.lancar(user_id, dados)
 
 
 def semear_gastos(user_id: int, saldo: float, semente: int) -> None:
@@ -188,6 +237,7 @@ def usar_planilha_falsa() -> dict:
 
 def semear() -> None:
     wallet.GASTOS_DIR = Path(tempfile.mkdtemp(prefix="gastos_dev_"))
+    invest.DIR = Path(tempfile.mkdtemp(prefix="invest_dev_"))
     acesso.ADMIN_ID = PERFIS["admin"]
     semear_gastos(PERFIS["admin"], 2380.55, 7)
     # Agenda de exemplo: uma dívida com parcelas atrasadas, uma que vence hoje e duas contas fixas
@@ -198,6 +248,8 @@ def semear() -> None:
     agenda.criar_fixa(PERFIS["admin"], "Netflix", "lazer", 39.90, 18, hoje)
     semear_gastos(PERFIS["ativo"], 640.00, 11)
     acesso.definir(PERFIS["ativo"], "ativo", NOMES[2])
+    semear_investimentos(PERFIS["ativo"])
+    acesso.definir(PERFIS["vazio"], "ativo", NOMES[6])
     acesso.definir(PERFIS["pendente"], "pendente", NOMES[4])
     acesso.definir(PERFIS["negado"], "negado", NOMES[5])
 
@@ -210,6 +262,7 @@ if __name__ == "__main__":
     uid = PERFIS[perfil]
     app = webapp.build_app(
         authenticate=lambda request: {"id": uid, "first_name": NOMES[uid]},
+        bot=BotFalso(),
         investimentos=usar_planilha_falsa(),
     )
     print(f"Pré-visualização como '{perfil}' em http://{HOST}:{PORT}  (Ctrl+C para sair)")
